@@ -48,6 +48,19 @@ fn start() -> Result<(Chat, Driver)> {
     Ok((Chat::attach(routes, catalog, first), driver))
 }
 fn main() {
+    let first = std::env::args_os().nth(1);
+    if first.as_deref() == Some(std::ffi::OsStr::new("--sidebar-worker")) {
+        char_sidebar::worker_main();
+        return;
+    }
+    let ui = char_host::home().map(|home| home.join("ui"));
+    if first.as_deref() == Some(std::ffi::OsStr::new("sidebar")) {
+        if let Err(e) = char_sidebar::manage(ui.as_deref(), std::env::args().nth(2).as_deref()) {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("pair")) {
         match char_host::pair(std::env::args().skip(2)) {
             Ok(code) => println!("{code}"),
@@ -74,5 +87,8 @@ fn main() {
         }
         return;
     }
-    char_ui_rune::run(start);
+    let path = ui
+        .filter(|_| std::env::var_os("CHAR_SAFE").is_none())
+        .map(|dir| dir.join("Sidebar.tsx"));
+    char_ui_rune::run(start, path);
 }

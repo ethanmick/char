@@ -29,7 +29,9 @@ Run `make help` in the repository root to list commands.
 
 Run `make desktop`. With Xcode installed, run `make release` and then
 `open target/Char.app` to launch the macOS bundle.
-The first build fetches a pinned Rune revision.
+Building the desktop app also requires Node.js and npm. The first build fetches a pinned Rune revision
+and installs the locked SDK dependencies. The installed app includes QuickJS, React
+and the TSX transformer. It runs without Node or a browser.
 
 - Type immediately. Return sends, Shift+Return adds a line, and a follow-up during a reply steers it. Use Stop or Esc to interrupt.
 - ⌘N starts a chat in the current folder. ⌘O or the folder control starts a chat in a different folder. Set `CHAR_WORKSPACE` to choose the launch folder explicitly.
@@ -41,6 +43,53 @@ to the [chat workspace](plugins/workspaces/chat/src/lib.rs) through [typed reque
 The [desktop](crates/ui-rune/src/desktop.rs) and [iPhone](apps/ios/src/view.rs) renderers share [Rune components](crates/ui-rune/src/shared.rs). A GPUI renderer
 would take the same chat state and event driver, and supply its own window,
 editor, Markdown rendering, input handlers and native dialogs.
+
+### Customize the desktop sidebar
+
+Run `make sidebar` and open the printed path in your editor. With the default
+profile that's `zed ~/.char/ui/Sidebar.tsx`. Edit the **profile copy** while
+Char is running. For example, change the Chats heading or reverse the order of
+`rows` before mapping them to `SessionRow`. Save to see the new sidebar.
+The [bundled version](plugins/workspaces/chat/src/Sidebar.tsx) uses the
+[same component API](packages/ui/ui.d.ts).
+
+| Command | Effect |
+|---|---|
+| `make sidebar` | Copy the default TSX and editor declarations into the current profile. |
+| `make sidebar-grouped` | Start with the [workspace example](packages/ui/Grouped.tsx). It puts pending approvals first, with collapsible workspace groups below. |
+| `make sidebar-restore` | Archive the override next to the original as a timestamped backup and resume the bundled sidebar. |
+| `make test-sidebar` | Type-check both sidebars and check patches and callbacks with 1,000 sessions. |
+
+Run `make bench-sidebar` for worker startup, mount, selection and rename timings
+over the release binary’s pipes. This excludes native layout and paint.
+
+Both starters refuse to overwrite edits. Use the same `CHAR_HOME` as the app.
+With a packaged Mac app, run `target/Char.app/Contents/MacOS/Char sidebar init`,
+`sidebar grouped` or `sidebar restore` directly. Use `sidebar notices` for the SDK licenses.
+
+Use trusted local code. Char watches one file, `$CHAR_HOME/ui/Sidebar.tsx` (default
+`~/.char/ui/Sidebar.tsx`). It checks a replacement in a separate worker every
+250 ms when the source changes. A rejected edit leaves the running sidebar
+and callbacks available. Fix the file and save again. A successful replacement
+resets React hook state. Selection, search, the composer, approvals and running
+agents stay in the native client. A broken override at startup or a failed
+live callback falls back to the bundled sidebar. Set `CHAR_SAFE=1` on launch
+to ignore the override without touching the file.
+
+The default export receives session summaries, hosts, search and picker state.
+Use `ArchiveFilter` to switch between active and archived sessions. Keep `ArchiveFilter`, `SearchField`, `NewChat`, `WorkspacePicker`, `ScrollView` and `Footer` as
+direct sidebar children, once each when visible. Render each session once using
+its stable ID as the React key. `Button` supports synchronous callbacks. The
+worker supports imports from `react` and `@char/ui`. It has no DOM, Node APIs or
+arbitrary imports. It receives titles and workspace names, so treat the file
+as private code. Process separation is not a hostile-code sandbox.
+
+The [reconciler](packages/ui/react.js) emits ordered changes to the retained
+[Rune tree](crates/ui-rune/src/sidebar.rs). The app sends summaries on mount
+and changes thereafter. Native text edits and transcript deltas stay in Rune.
+Use `CHAR_SIDEBAR_TRACE=1 make desktop` to log changed field names and operation
+counts without session contents. `make test-ui` also exercises live replacement
+and a rejected edit in a temporary profile with the offline harness.
 
 ### Terminal
 

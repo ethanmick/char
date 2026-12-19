@@ -2,3 +2,5 @@
 .DS_Store
 *.sqlite3
 *.sqlite3-*
+/packages/ui/node_modules/
+/packages/ui/dist/
