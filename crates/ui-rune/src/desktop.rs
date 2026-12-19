@@ -100,14 +100,22 @@ impl Window {
             _ => None,
         };
         let delta = matches!(event, Event::Delta(..));
-        if matches!(event, Event::Open(..) | Event::Older(..) | Event::Delta(..))
-            || matches!(&event, Event::Changed(runtime, session, Some(Change::Added(..) | Change::Delta(_) | Change::Failed(_)), _) if self.chat.selected.is_some_and(|id| id.runtime==*runtime && id.session==session.id))
-        {
-            self.timeline_version += 1;
-        }
+        // Observe actual appends instead of duplicating the client's list
+        // of changes that produce items. Snapshots and streaming deltas can
+        // also replace or extend text without changing the item count.
+        let before = self.chat.items.len();
+        let replaces_text = match &event {
+            Event::Open(..) => true,
+            Event::Delta(id, ..) => Some(*id) == self.chat.selected,
+            Event::Changed(_, _, Some(Change::Delta(_)), _) => changed == self.chat.selected,
+            _ => false,
+        };
         let configured = matches!(&event, Event::Changed(runtime,session,Some(Change::SetupChanged|Change::CleanupFailed(_)),_) if self.chat.selected.is_some_and(|id|id.runtime==*runtime&&id.session==session.id));
         let was_working = self.chat.progress().is_some();
         self.chat.apply(event);
+        if replaces_text || before != self.chat.items.len() {
+            self.timeline_version += 1;
+        }
         let opened = opening.is_some() && opening == self.chat.selected;
         if opened || configured {
             self.copied_path = false;

@@ -4,16 +4,19 @@ use super::*;
 use crate::shared::*;
 use char_api::client::SessionRef;
 use char_sidebar::{Batch, Component, Message, Op};
-use rune::{Color, Cursor, El, ScrollSpec, TextStyle, col, el, icon, row, text_input};
+use rune::{Color, Cursor, El, ScrollSpec, TextStyle, Tracked, col, el, icon, row, text_input};
 use rune_embed::{Limits, NodeId, NodeKind, NodeProps, TreeOp, TreeStore};
 use rune_kit_core::glyphs as g;
-use std::sync::mpsc::Sender;
+use std::{collections::HashMap, sync::mpsc::Sender};
 
 #[derive(Default)]
 pub(super) struct Sidebar {
     sender: Option<Sender<Message>>,
     projection: char_chat::sidebar::Projection,
     tree: TreeStore,
+    // Private titles are absent from the worker tree. Track them separately
+    // so even an unchanged JSX subtree observes a new saved draft preview.
+    draft_titles: HashMap<SessionRef, Tracked<String>>,
     generation: u64,
 }
 
@@ -57,6 +60,23 @@ impl Sidebar {
         catalog: bool,
         changed: Option<SessionRef>,
     ) {
+        if catalog {
+            self.draft_titles.clear();
+        }
+        if catalog || changed.is_some() {
+            for thread in &chat.threads {
+                if !catalog && Some(thread.id) != changed {
+                    continue;
+                }
+                let title = thread.title();
+                if title == "Draft" || title.starts_with("Draft · ") {
+                    let current = self.draft_titles.entry(thread.id).or_default();
+                    Tracked::set(current, title);
+                } else {
+                    self.draft_titles.remove(&thread.id);
+                }
+            }
+        }
         if let Some(tx) = &self.sender
             && let Some(data) = self
                 .projection
@@ -258,7 +278,9 @@ fn cached(w: &Window, t: &Theme, id: NodeId) -> El {
         "ScrollView" => "sessions".into(),
         _ => format!("sidebar-{}", id.0),
     };
-    rune::memo(
+    // A draft can be nested under any number of custom rows and columns.
+    // Regions propagate the leaf's tracked reads through those ancestors.
+    rune::region_with(
         key,
         (side.generation, id.0, tree.subtree_version(id), t.dark),
         || {
@@ -550,9 +572,9 @@ fn session(w: &Window, t: &Theme, p: &NodeProps, target: &str, mut title: String
     // unsent text to JSX.
     if !active
         && title == "Draft"
-        && let Some(thread) = w.chat.threads.iter().find(|c| c.id == id)
+        && let Some(saved) = w.sidebar.draft_titles.get(&id)
     {
-        title = thread.title();
+        title = saved.to_string();
     }
     let state = p.label.as_deref().unwrap_or_default();
     let mut entry = t
@@ -606,3 +628,7 @@ fn session(w: &Window, t: &Theme, p: &NodeProps, target: &str, mut title: String
     }
     entry
 }
+
+#[cfg(test)]
+#[path = "sidebar_tests.rs"]
+mod tests;

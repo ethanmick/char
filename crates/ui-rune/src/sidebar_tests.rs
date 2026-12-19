@@ -1,0 +1,148 @@
+use super::*;
+use char_api::{Activity, Session, client::Catalog};
+use char_client::routes::Routes;
+use rune::{Env, Runtime};
+use std::sync::mpsc;
+
+fn session_data(preview: &str) -> Session {
+    Session {
+        id: 1,
+        title: "New chat".into(),
+        workspace: Some("/project".into()),
+        preview: Some(preview.into()),
+        harness: "test".into(),
+        setup: Default::default(),
+        activity: Activity::Idle,
+        revision: 1,
+        guard: Default::default(),
+    }
+}
+
+fn window(session: Session) -> Window {
+    let mut routes = Routes::default();
+    routes.embedded = true;
+    let runtime = routes.local;
+    routes.names.push((runtime, "Local".into()));
+    let catalog = Catalog {
+        runtime,
+        default_harness: session.harness.clone(),
+        harnesses: Default::default(),
+        workspaces: vec![],
+        sessions: vec![session],
+    };
+    Window {
+        chat: Chat::attach(routes, catalog, None),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn background_preview_refreshes_through_cached_containers_without_worker_traffic() {
+    let mut w = window(session_data("Draft · original"));
+    let id = w.chat.threads[0].id;
+    let (tx, rx) = mpsc::channel();
+    w.sidebar.sender = Some(tx);
+    w.sidebar.sync(&w.chat, "", false, false, true, None);
+    let Message::Update(initial) = rx.recv().unwrap() else {
+        panic!()
+    };
+    assert_eq!(initial["upsert"][0]["title"], "Draft");
+    assert!(!initial.to_string().contains("original"));
+    let nodes = [
+        Component::Sidebar,
+        Component::ScrollView,
+        Component::Column,
+        Component::SessionRow {
+            target: id.to_string(),
+            text: "Draft".into(),
+            active: false,
+            disabled: false,
+            status: "idle".into(),
+        },
+    ];
+    let ops = (1..)
+        .zip(nodes)
+        .flat_map(|(id, node)| {
+            [
+                Op::Create { id, node },
+                Op::Insert {
+                    parent: id - 1,
+                    id,
+                    index: None,
+                },
+            ]
+        })
+        .collect();
+    assert!(w.sidebar.apply(Batch {
+        generation: 1,
+        mount: true,
+        accepted: mpsc::channel().0,
+        ops,
+    }));
+    let mut rt = Runtime::new(w, view::render, (1100., 760.), Env::new(true, 1.));
+    rt.frame(0.);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.label.as_deref() == Some("Draft · original"))
+    );
+    rt.update(|w, tx| {
+        let mut session = session_data("Draft · revised");
+        session.revision += 1;
+        w.receive(
+            Event::Changed(id.runtime, session, Some(Change::DraftSaved), None),
+            tx,
+        );
+    });
+    rt.frame(0.016);
+    assert!(rx.try_recv().is_err());
+    let elements = rt.elements();
+    assert!(
+        elements
+            .iter()
+            .any(|e| e.label.as_deref() == Some("Draft · revised"))
+    );
+    assert!(
+        elements
+            .iter()
+            .any(|e| e.text.as_deref() == Some("Draft · revised"))
+    );
+}
+
+#[test]
+fn cleanup_failure_updates_the_notice_without_appending_a_transcript_item() {
+    let mut w = window(session_data("Existing chat"));
+    let id = w.chat.threads[0].id;
+    w.chat.selected = Some(id);
+    w.chat.items.push(char_api::Item {
+        id: 1,
+        kind: Kind::User,
+        text: "Existing chat".into(),
+    });
+    let mut rt = Runtime::new(w, view::render, (1100., 760.), Env::new(true, 1.));
+    rt.frame(0.);
+    for message in ["First cleanup failed", "Second cleanup failed"] {
+        rt.update(|w, tx| {
+            let mut session = w.chat.current().unwrap().session.clone();
+            session.setup.archived = true;
+            session.revision += 1;
+            let error = Failure::new("test.cleanup", message, "fixture");
+            w.receive(
+                Event::Changed(
+                    id.runtime,
+                    session,
+                    Some(Change::CleanupFailed(error)),
+                    None,
+                ),
+                tx,
+            );
+            assert_eq!(w.chat.items.len(), 1);
+        });
+        rt.frame(0.016);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some(message))
+        );
+    }
+}
