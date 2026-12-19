@@ -87,9 +87,9 @@ cover both Macs and Linux. Scheduling and OS service management remain deferred.
   keeps selection, unsaved edits and the host list outside the renderer.
   The [CLI](../../../apps/cli/src/main.rs) targets one runtime per invocation.
 - [Host](../../../crates/host/src/worker.rs) serializes commands on one writer.
-  Only the embedded owner can register arbitrary local paths. Attached clients
-  can select only shared workspaces. Headless serving requires explicit absolute
-  workspace paths. Legacy sessions with no verified folder stay read-only until
+  Owner connections can see every session, browse host directories and register
+  any accessible absolute path. The optional `workspaces` configuration seeds
+  suggestions. Legacy sessions with no verified folder stay read-only until
   the local owner uses `char bind` with the profile closed.
   Commands carry the observed run, approval
   and draft versions. Run and approval IDs are the session revisions where they
@@ -104,10 +104,19 @@ cover both Macs and Linux. Scheduling and OS service management remain deferred.
   the existing private socket. No TCP listener is needed for Char.
   Oversized pages return a smaller contiguous page. A single oversized item
   returns `rpc.size` without disconnecting. An oversized notice signals a gap.
+  The `folders` capability adds runtime-scoped `Browse` and `Register`.
+  Directory listing happens on the connection thread, outside the writer.
   Bulk artifact transfer and large diff viewers remain separate future work.
 
+The [phone model](../../../apps/ios/src/lib.rs) starts a route per paired
+runtime without opening a local profile. [Pairing](../../../crates/client/src/directory.rs)
+extends the connector interface. The [device SSH adapter](../../../plugins/connectors/ssh/src/device.rs)
+checks the host key from setup, authenticates a per-pairing key and verifies
+the runtime ID before issuing commands. The [Rune phone view](../../../apps/ios/src/view.rs)
+uses the same chat workspace and typed events as desktop.
+
 [Host tests](../../../apps/cli/tests/hosts.rs) exercise cross-client controls,
-lost acknowledgments, profile restrictions and an actual server subprocess.
+lost acknowledgments, owner access and profile identity and an actual server subprocess.
 [Chat tests](../../../apps/desktop/tests/chat.rs) cover overlapping IDs, connection
 loss, recovery and selection. The [protocol tests](../../../crates/rpc/src/lib.rs)
 check incompatible clients and incremental text delivery.

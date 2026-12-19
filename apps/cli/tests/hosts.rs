@@ -152,7 +152,7 @@ fn two_viewers_guard_drafts_runs_and_decisions() -> Result<()> {
 }
 
 #[test]
-fn identities_and_shared_folders_are_enforced_on_every_request() -> Result<()> {
+fn owners_can_use_any_folder_but_cannot_cross_runtime_identities() -> Result<()> {
     let a = tempdir().unwrap();
     let b = tempdir().unwrap();
     let first = start(a.path())?;
@@ -170,22 +170,38 @@ fn identities_and_shared_folders_are_enforced_on_every_request() -> Result<()> {
             .command(right, Guard::default(), submit("wrong"), Uuid::new_v4())
             .is_err()
     );
-    let private = local.endpoint.register(b.path())?;
-    let id = local.create(private.id, char_scripted::ID, "private", Uuid::new_v4())?;
-    assert!(remote.endpoint.register(b.path()).is_err());
+    let extra = local.register(b.path())?;
+    let id = local.create(extra.id, char_scripted::ID, "Other", Uuid::new_v4())?;
+    assert_eq!(remote.register(b.path())?.id, extra.id);
+    assert!(remote.register(Path::new(".")).is_err());
+    let child = b.path().join("a project");
+    fs::create_dir(&child).unwrap();
+    assert_eq!(
+        remote.browse(Some(b.path().into()))?.children,
+        ["a project"]
+    );
+    let folder = remote.register(&child)?;
+    let created = remote.create(folder.id, char_scripted::ID, "Mobile", Uuid::new_v4())?;
+    assert_eq!(
+        local.open(created.session)?.session.workspace,
+        Some(child.canonicalize().unwrap())
+    );
+    remote.open(id.session)?;
+    remote.page(id.session, None, 1)?;
+    remote.command(id, Guard::default(), submit("yes"), Uuid::new_v4())?;
+    assert_eq!(remote.catalog()?.sessions.len(), 3);
     assert!(
         remote
-            .create(private.id, char_scripted::ID, "private", Uuid::new_v4())
+            .endpoint
+            .call(Request::Register(other.runtime, child))
             .is_err()
     );
-    assert!(remote.open(id.session).is_err());
-    assert!(remote.page(id.session, None, 1).is_err());
     assert!(
         remote
-            .command(id, Guard::default(), submit("wrong"), Uuid::new_v4())
+            .endpoint
+            .call(Request::Browse(other.runtime, None))
             .is_err()
     );
-    assert_eq!(remote.catalog()?.sessions.len(), 1);
     fs::write(a.path().join("rpc/runtime"), other.runtime.to_string()).unwrap();
     assert_eq!(
         char_host::attach(a.path()).err().unwrap().site,
@@ -242,8 +258,7 @@ fn serve_and_bridge_use_the_same_profile_without_starting_another_owner() -> Res
     let home = home.path();
     fs::write(
         home.join("config.json"),
-        serde_json::json!({"default_harness":char_scripted::ID,"tick_ms":3,"workspaces":[home]})
-            .to_string(),
+        serde_json::json!({"default_harness":char_scripted::ID,"tick_ms":3}).to_string(),
     )
     .unwrap();
     let cli = || {
@@ -309,32 +324,31 @@ fn directory_first_use_creates_a_private_profile() -> Result<()> {
 }
 
 #[test]
-fn serve_never_infers_a_checkout_from_the_process_directory() {
+fn serve_rejects_relative_suggestions() {
     let home = tempdir().unwrap();
-    for config in [r#"{}"#, r#"{"workspaces":["."]}"#] {
-        fs::write(home.path().join("config.json"), config).unwrap();
-        let mut child = Child(
-            Process::new(env!("CARGO_BIN_EXE_char"))
-                .args(["serve", "--details", "--home"])
-                .arg(home.path())
-                .current_dir("/")
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap(),
-        );
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            assert!(!home.path().join("rpc/char.sock").exists());
-            if let Some(status) = child.0.try_wait().unwrap() {
-                assert!(!status.success());
-                break;
-            }
-            assert!(Instant::now() < deadline);
-            thread::sleep(Duration::from_millis(10));
+    let config = r#"{"workspaces":["."]}"#;
+    fs::write(home.path().join("config.json"), config).unwrap();
+    let mut child = Child(
+        Process::new(env!("CARGO_BIN_EXE_char"))
+            .args(["serve", "--details", "--home"])
+            .arg(home.path())
+            .current_dir("/")
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(!home.path().join("rpc/char.sock").exists());
+        if let Some(status) = child.0.try_wait().unwrap() {
+            assert!(!status.success());
+            break;
         }
-        let error = std::io::read_to_string(child.0.stderr.take().unwrap()).unwrap();
-        assert!(error.contains("config.workspaces"), "{error}");
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
     }
+    let error = std::io::read_to_string(child.0.stderr.take().unwrap()).unwrap();
+    assert!(error.contains("config.workspaces"), "{error}");
 }
 
 #[test]
@@ -370,7 +384,13 @@ fn only_the_profile_owner_can_bind_legacy_history_once() -> Result<()> {
             .unwrap_err();
         assert_eq!(error.site, "host.unbound");
         assert!(error.message.contains("char bind"));
-        assert!(char_host::attach(home.path())?.open(id).is_err());
+        assert!(
+            char_host::attach(home.path())?
+                .open(id)?
+                .session
+                .workspace
+                .is_none()
+        );
         assert!(!bind().status.success());
     }
     assert!(bind().status.success());
@@ -479,5 +499,51 @@ fn failed_poll_reports_the_database_cause_to_native_and_socket_clients() -> Resu
         );
         thread::sleep(Duration::from_millis(10));
     }
+    Ok(())
+}
+
+#[test]
+fn pairing_installs_one_scoped_key_in_a_temporary_account() -> Result<()> {
+    // Public test data only. Never use the developer's SSH directory.
+    let profile = tempdir().unwrap();
+    let account = tempdir().unwrap();
+    let owner = start(profile.path())?;
+    let _listener = owner.share(profile.path())?;
+    let public = "AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    let host_key = account.path().join("host.pub");
+    fs::write(&host_key, format!("ssh-ed25519 {public}")).unwrap();
+    let dir = account.path().join(".ssh");
+    fs::create_dir(&dir).unwrap();
+    let keys = dir.join("authorized_keys");
+    fs::write(&keys, "# existing line").unwrap();
+    let pair = |key: &str| {
+        Process::new(env!("CARGO_BIN_EXE_char"))
+            .env("HOME", account.path())
+            .args([
+                "pair",
+                key,
+                "--host",
+                "studio.local",
+                "--port",
+                "2222",
+                "--home",
+            ])
+            .arg(profile.path())
+            .arg("--host-key")
+            .arg(&host_key)
+            .output()
+            .unwrap()
+    };
+    assert!(!pair("invalid").status.success());
+    assert_eq!(fs::read_to_string(&keys).unwrap(), "# existing line");
+    let code = pair(public);
+    assert!(code.status.success(), "{:?}", code.stderr);
+    assert!(code.stdout.starts_with(b"char1-"));
+    assert_eq!(code.stdout, pair(public).stdout);
+    let file = fs::read_to_string(keys).unwrap();
+    assert_eq!(file.lines().count(), 2);
+    assert!(file.starts_with("# existing line\nrestrict,command=\""));
+    assert!(file.contains(" bridge --home "));
+    assert!(file.ends_with(&format!("char-{}\n", owner.handle.attach()?.runtime)));
     Ok(())
 }

@@ -1,0 +1,39 @@
+#!/bin/bash
+# The simulator gets its application identifier from the Mach-O entitlements.
+# A device build gets its identity from the developer's signing profile instead.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export IPHONEOS_DEPLOYMENT_TARGET=17.0
+platform=iphonesimulator
+triple=aarch64-apple-ios-sim
+if [[ ${1:-} == --device || ${1:-} == --install ]]; then
+    platform=iphoneos
+    triple=aarch64-apple-ios
+    cargo build --locked --target "$triple" -p char-ios
+else
+    cargo rustc --locked --target "$triple" -p char-ios --bin char-ios -- \
+        -C "link-arg=-Wl,-sectcreate,__TEXT,__entitlements,$PWD/apps/ios/Simulator.entitlements"
+fi
+target=$(cargo metadata --locked --no-deps --format-version=1 | plutil -extract target_directory raw -o - -)
+app="$target/$triple/Char.app"
+mkdir -p "$app"
+cp "$target/$triple/debug/char-ios" "$app/Char"
+cp apps/ios/Info.plist "$app/"
+if [[ ! -e "$app/Assets.car" || ! -e "$target/$triple/icon.plist" || apps/desktop/Char.icon/icon.json -nt "$app/Assets.car" || apps/desktop/Char.icon/Assets/Ember.svg -nt "$app/Assets.car" ]]; then
+    xcrun actool apps/desktop/Char.icon --compile "$app" --platform "$platform" \
+        --target-device iphone --minimum-deployment-target "$IPHONEOS_DEPLOYMENT_TARGET" \
+        --app-icon Char --output-partial-info-plist "$target/$triple/icon.plist" >/dev/null
+fi
+/usr/libexec/PlistBuddy -c "Merge '$target/$triple/icon.plist'" "$app/Info.plist"
+if [[ "$platform" == iphoneos ]]; then
+    plutil -insert CFBundleSupportedPlatforms -json '["iPhoneOS"]' "$app/Info.plist"
+    exec ./scripts/sign-ios "$app" "$@"
+fi
+codesign --force --sign - "$app"
+if [[ ${1:-} == --build ]]; then echo "$app"; exit; fi
+device=${IOS_DEVICE:-booted}
+xcrun simctl install "$device" "$app"
+xcrun simctl launch --terminate-running-process "$device" local.char.ios
+if [[ -d "$(xcode-select -p)/Applications/Simulator.app" ]]; then
+    open "$(xcode-select -p)/Applications/Simulator.app"
+fi

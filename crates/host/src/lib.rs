@@ -32,18 +32,6 @@ impl Default for Config {
     }
 }
 
-impl Config {
-    fn shared_folders(&self) -> Result<&[PathBuf]> {
-        if self.workspaces.is_empty() || self.workspaces.iter().any(|p| !p.is_absolute()) {
-            return Err(Failure::new(
-                "config.workspaces",
-                "Add absolute folder paths to workspaces in config.json before sharing.",
-                "sharing requires a nonempty list of absolute workspace paths",
-            ));
-        }
-        Ok(&self.workspaces)
-    }
-}
 fn config(home: &Path) -> Result<Config> {
     let path = home.join("config.json");
     let cfg: Config = match fs::read(path) {
@@ -190,7 +178,7 @@ pub fn workspace(
     } = local;
     let mut catalog = client.catalog()?;
     let selected = if embedded {
-        let workspace = client.endpoint.register(folder)?;
+        let workspace = client.register(folder)?;
         let id = match catalog.sessions.iter().find(|s| {
             s.harness == catalog.default_harness && s.workspace.as_ref() == Some(&workspace.path)
         }) {

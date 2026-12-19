@@ -117,7 +117,7 @@ impl Owner {
                     let (socket, _) = listener.accept()?;
                     let handle = handle.clone();
                     thread::Builder::new().spawn(move || {
-                        let _ = char_rpc::serve(socket, || handle.restricted());
+                        let _ = char_rpc::serve(socket, || handle.attach());
                     })?;
                     Ok(())
                 },
@@ -197,22 +197,13 @@ pub fn local(home: &Path, folder: &Path, share: bool) -> Result<Local> {
 }
 pub fn embed(
     home: &Path,
-    folder: &Path,
+    _folder: &Path,
     runtime: Runtime<Sqlite>,
     cfg: Config,
     share: bool,
 ) -> Result<Local> {
     let sharing = share || cfg.share;
-    // Only an explicit interactive --share can opt into using the launch folder.
-    let launch = [folder.to_path_buf()];
-    let paths: &[PathBuf] = if !sharing {
-        &[]
-    } else if share && cfg.workspaces.is_empty() {
-        &launch
-    } else {
-        cfg.shared_folders()?
-    };
-    let owner = Owner::start(runtime, &cfg, paths)?;
+    let owner = Owner::start(runtime, &cfg, &cfg.workspaces)?;
     let listener = sharing.then(|| owner.share(home)).transpose()?;
     Ok(Local {
         home: home.into(),
@@ -225,10 +216,38 @@ pub fn embed(
 }
 pub fn serve(home: &Path) -> Result<()> {
     let (runtime, cfg) = open(home)?;
-    let owner = Owner::start(runtime, &cfg, cfg.shared_folders()?)?;
+    let owner = Owner::start(runtime, &cfg, &cfg.workspaces)?;
     let _listener = owner.share(home)?;
     eprintln!("Serving Char profile {}", owner.handle.runtime);
     owner.wait()
+}
+
+/// Used by both executables so a Mac running only Char.app can pair a phone.
+pub fn pair(args: impl Iterator<Item = String>) -> Result<String> {
+    let usage = || {
+        Failure::new(
+            "pair.args",
+            "Use pair DEVICE_KEY [--host ADDRESS] [--port PORT] [--home DIR].",
+            "missing key, invalid port or unknown option",
+        )
+    };
+    let mut args = args.filter(|s| s != "--details");
+    let key = args.next().ok_or_else(usage)?;
+    let mut home = home().ok_or_else(usage)?;
+    let mut address = None;
+    let mut port = 22;
+    let mut public = PathBuf::from("/etc/ssh/ssh_host_ed25519_key.pub");
+    while let Some(flag) = args.next() {
+        let value = args.next().ok_or_else(usage)?;
+        match flag.as_str() {
+            "--home" => home = value.into(),
+            "--host" => address = Some(value),
+            "--port" => port = value.parse().map_err(|_| usage())?,
+            "--host-key" => public = value.into(),
+            _ => return Err(usage()),
+        }
+    }
+    char_ssh::authorize(attach(&home)?.runtime, &home, &key, address, port, &public)
 }
 
 #[cfg(test)]

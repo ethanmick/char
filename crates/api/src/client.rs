@@ -57,7 +57,15 @@ pub struct Snapshot {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Folders {
+    pub path: PathBuf,
+    pub children: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Request {
+    Browse(RuntimeId, Option<PathBuf>),
+    Register(RuntimeId, PathBuf),
     Catalog,
     Open(SessionRef),
     History(SessionRef, Option<i64>, usize),
@@ -76,6 +84,8 @@ pub enum Request {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Reply {
+    Folders(Folders),
+    Registered(Workspace),
     Catalog(Catalog),
     Open(Snapshot),
     History(Page),

@@ -149,7 +149,12 @@ pub fn serve(socket: UnixStream, make: impl FnOnce() -> Result<Client>) -> Resul
             result: Answer::Hello {
                 version: VERSION,
                 runtime,
-                capabilities: vec!["catalog".into(), "observe".into(), "commands".into()],
+                capabilities: vec![
+                    "catalog".into(),
+                    "observe".into(),
+                    "commands".into(),
+                    "folders".into(),
+                ],
             },
         },
     )?;
@@ -191,6 +196,8 @@ pub fn serve(socket: UnixStream, make: impl FnOnce() -> Result<Client>) -> Resul
             Request::Open(_) => "Open",
             Request::History(..) => "History",
             Request::Catalog => "Catalog",
+            Request::Browse(..) => "Browse",
+            Request::Register(..) => "Register",
             Request::Create { .. } => "Create",
             Request::Command { .. } => "Command",
         };
@@ -269,6 +276,7 @@ struct Remote<W> {
     writer: Mutex<W>,
     answers: mpsc::Receiver<(u64, Result<Answer>)>,
     next: std::cell::Cell<u64>,
+    folders: bool,
 }
 impl<W: Write> Remote<W> {
     fn exchange(&self, method: Method) -> Result<Answer> {
@@ -291,6 +299,13 @@ impl<W: Write> Remote<W> {
 }
 impl<W: Write + Send> Endpoint for Remote<W> {
     fn call(&self, request: Request) -> Result<Reply> {
+        if !self.folders && matches!(request, Request::Browse(..) | Request::Register(..)) {
+            return Err(Failure::new(
+                "rpc.folders",
+                "Update Char on this host to choose another folder.",
+                "missing folders capability",
+            ));
+        }
         match self.exchange(Method::Request(request))? {
             Answer::Reply(reply) => Ok(reply),
             _ => Err(unexpected()),
@@ -324,7 +339,8 @@ pub fn connect(
             }
         }
     });
-    let remote = Remote {
+    let mut remote = Remote {
+        folders: false,
         writer: Mutex::new(output),
         answers,
         next: std::cell::Cell::new(1),
@@ -346,6 +362,7 @@ pub fn connect(
     {
         return Err(incompatible());
     }
+    remote.folders = capabilities.iter().any(|c| c == "folders");
     if expected.is_some_and(|id| id != runtime) {
         return Err(Failure::new(
             "rpc.identity",

@@ -1,4 +1,4 @@
-//! Toolkit-independent conversation state and actions for the desktop client.
+//! Toolkit-independent conversation state and actions for Char clients.
 use char_api::{Activity, Change, Command, Failure, Input, Item, Session, client::*};
 use char_client::routes::{Action, Routes};
 pub use char_client::routes::{Driver, Event};
@@ -93,6 +93,8 @@ struct Pending {
 pub struct Chat {
     routes: Option<Routes>,
     pub hosts: Vec<Host>,
+    pub browsing: Option<(RuntimeId, Folders)>,
+    browse_request: Option<(RuntimeId, Uuid)>,
     pub threads: Vec<Thread>,
     pub selected: Option<SessionRef>,
     pub items: Vec<Item>,
@@ -118,6 +120,66 @@ fn unsaved() -> Failure {
 }
 
 impl Chat {
+    pub fn add_host(
+        &mut self,
+        host: char_client::directory::Host,
+        connector: std::sync::Arc<dyn char_client::directory::Connector>,
+    ) -> Driver {
+        self.hosts.push(Host {
+            id: host.runtime,
+            name: host.name.clone(),
+            online: false,
+            error: None,
+            workspaces: vec![],
+            harnesses: HashSet::new(),
+        });
+        self.routes
+            .get_or_insert_with(Routes::default)
+            .add(host, connector)
+    }
+    pub fn forget(&mut self, runtime: RuntimeId) {
+        if let Some(routes) = self.routes.as_mut() {
+            routes.remove(runtime);
+        }
+        self.hosts.retain(|h| h.id != runtime);
+        self.threads.retain(|t| t.id.runtime != runtime);
+        self.unread.retain(|id| id.runtime != runtime);
+        self.pending.retain(|id, _| id.runtime != runtime);
+        self.errors.retain(|id, _| id.runtime != runtime);
+        self.edits.retain(|id, _| id.runtime != runtime);
+        self.conflicts.retain(|id, _| id.runtime != runtime);
+        self.opening.remove(&runtime);
+        if self.focus == Some(runtime) {
+            self.focus = None;
+        }
+        if self.selected.is_some_and(|id| id.runtime == runtime) {
+            self.selected = None;
+            self.items.clear();
+            self.draft.clear();
+            self.folder.clear();
+            self.older = false;
+        }
+        self.close_browser();
+    }
+    pub fn browse(&mut self, runtime: RuntimeId, path: Option<PathBuf>) {
+        let token = Uuid::new_v4();
+        self.global = None;
+        if self.post(runtime, Action::Browse(runtime, token, path)) {
+            self.browse_request = Some((runtime, token));
+        }
+    }
+    pub fn loading_folders(&self) -> bool {
+        self.browse_request.is_some()
+    }
+    pub fn close_browser(&mut self) {
+        self.browse_request = None;
+        self.browsing = None;
+    }
+    pub fn start_in(&mut self, runtime: RuntimeId, path: PathBuf) {
+        self.global = None;
+        self.open(runtime, Action::Folder(runtime, path));
+    }
+
     pub fn attach(routes: Routes, catalog: Catalog, first: Option<Snapshot>) -> Self {
         let local = routes.local;
         let hosts = routes
@@ -273,7 +335,7 @@ impl Chat {
     }
     pub fn new_chat(&mut self, folder: PathBuf) {
         if let Some(r) = &self.routes {
-            self.open(r.local, Action::Folder(folder));
+            self.start_in(r.local, folder);
         }
     }
     pub fn create(&mut self, w: WorkspaceRef) {
@@ -444,6 +506,24 @@ impl Chat {
     }
     pub fn apply(&mut self, event: Event) {
         match event {
+            Event::Registered(ws) => {
+                if let Some(h) = self.hosts.iter_mut().find(|h| h.id == ws.id.runtime)
+                    && !h.workspaces.iter().any(|w| w.id == ws.id)
+                {
+                    h.workspaces.push(ws);
+                }
+            }
+            Event::Browsed(token, result) => {
+                if let Some((id, current)) = self.browse_request
+                    && current == token
+                {
+                    self.browse_request = None;
+                    match result {
+                        Ok(f) => self.browsing = Some((id, f)),
+                        Err(e) => self.global = Some(e),
+                    }
+                }
+            }
             Event::Connected(c) => {
                 let runtime = c.runtime;
                 if let Some(h) = self.hosts.iter_mut().find(|h| h.id == runtime) {
@@ -471,6 +551,12 @@ impl Chat {
             }
             Event::Warning(e) => self.global = Some(e),
             Event::Offline(runtime, e) => {
+                if self.browse_request.is_some_and(|(id, _)| id == runtime)
+                    || self.browsing.as_ref().is_some_and(|(id, _)| *id == runtime)
+                {
+                    self.close_browser();
+                    self.global = Some(e.clone());
+                }
                 if let Some(h) = self.hosts.iter_mut().find(|h| h.id == runtime) {
                     h.online = false;
                     h.error = Some(e);

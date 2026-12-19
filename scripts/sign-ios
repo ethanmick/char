@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Sign Char using a local iOS development profile and its matching Keychain identity."""
+import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+TEAM = os.environ.get("IOS_TEAM", "X5BAWYYBBG")
+
+
+def output(*args):
+    return subprocess.check_output(args)
+
+
+def allows(pattern, value):
+    return pattern == value or (pattern.endswith("*") and value.startswith(pattern[:-1]))
+
+
+def credentials(bundle, device):
+    identities = output("security", "find-identity", "-v", "-p", "codesigning").decode()
+    available = set(re.findall(r'\b([0-9A-F]{40}) "Apple Development:', identities))
+    if os.environ.get("IOS_SIGN_IDENTITY"):
+        available &= {os.environ["IOS_SIGN_IDENTITY"].upper()}
+
+    library = Path.home() / "Library"
+    locations = [library / "Developer/Xcode/UserData/Provisioning Profiles",
+                 library / "MobileDevice/Provisioning Profiles"]
+    for directory in locations:
+        for path in directory.glob("*.mobileprovision"):
+            try:
+                profile = plistlib.loads(output("security", "cms", "-D", "-i", path))
+            except (subprocess.CalledProcessError, plistlib.InvalidFileException):
+                continue
+            grants = profile["Entitlements"]
+            devices = profile.get("ProvisionedDevices", [])
+            if ("iOS" not in profile["Platform"] or TEAM not in profile["TeamIdentifier"]
+                    or grants.get("com.apple.developer.team-identifier") != TEAM
+                    or not grants.get("get-task-allow") or not devices
+                    or (device and device not in devices)
+                    or profile["ExpirationDate"] <= datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)):
+                continue
+            # Older accounts can have an App ID prefix different from the team ID.
+            app_id = profile["ApplicationIdentifierPrefix"][0] + "." + bundle
+            if not allows(grants["application-identifier"], app_id) or not any(
+                allows(group, app_id) for group in grants.get("keychain-access-groups", [])
+            ):
+                continue
+            for certificate in profile["DeveloperCertificates"]:
+                # security find-identity identifies certificates by their SHA-1 fingerprint.
+                identity = hashlib.sha1(certificate).hexdigest().upper()
+                if identity in available:
+                    yield profile["ExpirationDate"], path, identity, app_id
+
+
+def install_target():
+    devices = json.loads(output("xcrun", "devicectl", "list", "devices", "--quiet",
+                                "--json-output", "-"))["result"]["devices"]
+    preferred = os.environ.get("IOS_DEVICE")
+    phones = []
+    for device in devices:
+        hardware = device["hardwareProperties"]
+        if hardware.get("reality") != "physical" or hardware.get("deviceType") != "iPhone":
+            continue
+        if preferred and preferred not in (device["identifier"], hardware["udid"],
+                                            device["deviceProperties"].get("name")):
+            continue
+        phones.append(hardware["udid"])
+    if len(phones) != 1:
+        sys.exit("Connect your iPhone and choose it with IOS_DEVICE=<name or UDID> make ios-install.")
+    return phones[0]
+
+
+def main():
+    app = Path(sys.argv[1])
+    device = install_target() if "--install" in sys.argv[2:] else None
+    bundle = plistlib.loads((app / "Info.plist").read_bytes())["CFBundleIdentifier"]
+    match = max(credentials(bundle, device), default=None)
+    if not match:
+        sys.exit(f"Open Xcode and download an iOS development profile for {bundle} "
+                 f"on team {TEAM} with a matching Apple Development key and registered iPhone.")
+    expiration, profile, identity, app_id = match
+    shutil.copyfile(profile, app / "embedded.mobileprovision")
+    entitlements = {
+        "application-identifier": app_id,
+        "com.apple.developer.team-identifier": TEAM,
+        "get-task-allow": True,
+        "keychain-access-groups": [app_id],
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        grants = Path(tmp) / "Char.entitlements"
+        grants.write_bytes(plistlib.dumps(entitlements))
+        subprocess.run(["codesign", "--force", "--sign", identity, "--entitlements", grants,
+                        "--generate-entitlement-der", "--timestamp=none", app], check=True)
+    subprocess.run(["codesign", "--verify", "--strict", app], check=True)
+    if plistlib.loads(output("codesign", "-d", "--entitlements", "-", "--xml", app)) != entitlements:
+        sys.exit("Signed entitlements differ from the requested Char development entitlements.")
+    print(f"Signed {app} for team {TEAM} (profile expires {expiration.date()})", flush=True)
+    if device:
+        subprocess.run(["xcrun", "devicectl", "device", "install", "app",
+                        "--device", device, app], check=True)
+
+
+if __name__ == "__main__":
+    main()

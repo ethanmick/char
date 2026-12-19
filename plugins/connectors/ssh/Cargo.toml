@@ -12,3 +12,15 @@ workspace = true
 char-rpc.workspace = true
 char-client.workspace = true
 char-api.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64 = "0.22"
+russh = { version = "0.66.2", default-features = false, features = ["ring", "cipher-aes-gcm"], optional = true }
+tokio = { version = "1", features = ["rt", "net", "time", "io-util"], optional = true }
+rand = { version = "0.10", optional = true }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+security-framework = "3.7"
+
+[features]
+device = ["dep:russh", "dep:tokio", "dep:rand"]

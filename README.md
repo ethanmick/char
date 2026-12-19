@@ -1,7 +1,7 @@
 # Char
 
 Char is a Rust workspace for a headless agent runtime and replaceable clients.
-Both clients use the installed **Codex CLI with ChatGPT sign-in** by default.
+Desktop, terminal and iPhone clients use the runtime’s **Codex CLI with ChatGPT sign-in** by default.
 
 ## Run Char
 
@@ -15,6 +15,10 @@ Run `make help` in the repository root to list commands.
 | --- | --- |
 | `make desktop` | Build and launch the desktop app |
 | `make cli` | Build and launch the terminal app |
+| `make ios` | Build, install and launch on a booted iPhone simulator |
+| `make ios-build` | Build the simulator bundle |
+| `make ios-device` | Build and sign the iPhone app without a connected phone |
+| `make ios-install` | Build, sign and install on a connected iPhone |
 | `make remote` | Run the foreground application server for the current profile |
 | `make build` | Build the workspace without launching either app |
 | `make test` | Run all offline tests, including the headless UI tests |
@@ -34,7 +38,7 @@ The first build fetches a pinned Rune revision.
 
 The [desktop entry point](apps/desktop/src/main.rs) connects the [local host](crates/host/src/worker.rs)
 to the [chat workspace](plugins/workspaces/chat/src/lib.rs) through [typed requests and events](crates/api/src/client.rs).
-Only [the Rune renderer](crates/ui-rune/src/lib.rs) uses Rune. A GPUI renderer
+The [desktop](crates/ui-rune/src/desktop.rs) and [iPhone](apps/ios/src/view.rs) renderers share [Rune components](crates/ui-rune/src/shared.rs). A GPUI renderer
 would take the same chat state and event driver, and supply its own window,
 editor, Markdown rendering, input handlers and native dialogs.
 
@@ -68,17 +72,17 @@ Local desktop and CLI sessions run in process by default. Sharing is opt-in.
 Each profile has a single owner. Its sessions, files, Codex installation and
 sign-in stay on that machine. Connect as the same OS user who runs Char there.
 
+**Upgrading an existing shared profile gives all attached clients owner access.**
+Every attached desktop, CLI and paired phone can see all chats, approve work
+and choose any directory the runtime can access. The optional `workspaces`
+list suggests folders in the picker. It no longer limits access. Each chat
+keeps its original checkout. OS permissions and harness approval policies
+still apply. Disable sharing if you don't want this access.
+
 ### Share a Mac desktop
 
-Install Char.app on the Mini. In its profile, merge these settings into
-`~/.char/config.json`, using absolute paths to existing checkouts on the Mini.
-
-```json
-{
-  "share": true,
-  "workspaces": ["/Users/admin/code/char", "/Users/admin/code/infra"]
-}
-```
+Install Char.app on the Mini. Merge `{"share": true}` into
+`~/.char/config.json` on the Mini.
 
 Start or reopen Char.app. Leave it running while using the Mini remotely.
 The app includes the SSH bridge, so this machine only needs the desktop bundle
@@ -87,12 +91,8 @@ and the chosen harness. Set `share` to false and reopen the app to stop sharing.
 ### Share a terminal or Linux server
 
 Build the CLI with `cargo build --locked --release -p char` and put the resulting
-`target/release/char` on the execution host. Set `workspaces` in the profile’s
-`config.json` to a nonempty list of absolute paths, then run `char serve` in
-the foreground. Both the server and the `share` setting require explicit paths.
-Only the interactive `char --share` flag uses the launch folder when the list
-is empty. Only sessions bound to shared folders are available over the
-socket. The embedded owner can still open its other local folders.
+`target/release/char` on the execution host. Run `char serve` in the foreground or start an
+interactive client with `char --share`. Neither requires preconfigured folders.
 
 A CLI or desktop launched against an already served profile attaches to it.
 Use `char --attach` to require a running local server. Closing attached clients
@@ -103,8 +103,56 @@ release does not install an OS service or schedule work.
 Older sessions without a recorded folder are history-only until you choose one.
 Close the profile owner, then run `char bind --session 3 --workspace /path/to/project`
 on the owning machine with the original folder and session ID. Use the same
-`--home` if you use a custom profile. A binding cannot be changed. Binding a
-session to a shared folder makes its history visible to attached clients.
+`--home` if you use a custom profile. A binding cannot be changed.
+
+### Pair an iPhone
+
+Use Xcode with the iOS 27 SDK for the resizing iPhone Duo experience. The
+deployment target is iOS 17. On an Apple silicon Mac, boot a simulator, then run
+
+```sh
+rustup target add aarch64-apple-ios-sim
+make ios
+```
+
+With several simulators running, use `IOS_DEVICE=<simulator-uuid> make ios`.
+For hardware, run `rustup target add aarch64-apple-ios` once. Use
+`make ios-device` to create a signed `target/aarch64-apple-ios/Char.app`.
+Connect and unlock the phone, then run `make ios-install`. If Xcode knows
+about multiple physical iPhones, use `IOS_DEVICE="phone name" make ios-install`.
+
+The [signing helper](scripts/sign-ios) uses an installed iOS development
+profile and its matching Apple Development identity in Keychain. It defaults
+to team `X5BAWYYBBG` and bundle ID `local.char.ios`. Set `IOS_TEAM` for another
+team or `IOS_SIGN_IDENTITY` to select a certificate by fingerprint. On install,
+the profile must cover the selected phone. Renew missing or expired profiles
+and certificates in Xcode. Signing credentials stay on the Mac.
+
+1. On the computer, enable SSH (Remote Login on macOS) for the account running
+   Char and start sharing as above. The phone needs a network route to it.
+2. Choose **Pair a runtime** on the phone and copy its command. Run it on
+   the computer as the sharing user. If only Char.app is installed, substitute
+   `/Applications/Char.app/Contents/MacOS/Char` for `char`. Use a stable
+   executable location as the device key refers to that path.
+3. Append `--host mini.local` or another reachable name if needed. The defaults
+   use the Mac’s local hostname or the server hostname and port 22.
+   Use `--port`, `--home` or `--host-key` for a custom SSH port, Char
+   profile or Ed25519 host public key file.
+4. Copy the entire `char1-` code from that trusted terminal. Tap **Paste pairing
+   code** or paste it into the field and submit. Repeat with **+** for each
+   runtime. Each pairing has a distinct device key stored in the iOS Keychain.
+5. Open a chat or select **New chat** and **Browse folders**. Browse from
+   the host account’s home, including parent directories, and tap **Use this
+   folder**. The ten most recently opened folders are saved on this phone.
+   Unfold the Duo to switch chats beside the open conversation.
+
+`char pair` adds a restricted, bridge-only command to `~/.ssh/authorized_keys`
+for that device public key. It needs a running shared profile and an SSH server
+using this file. Pair only your devices. **Manage runtimes** lets you forget
+a pairing on the phone. To revoke it on the computer, remove the corresponding
+public key line ending in `char-<runtime-id>` and disconnect any active bridge.
+Several phones can have that same comment. Match the key from the pairing
+command as well.
 
 ### Connect from the laptop or Mini
 
@@ -130,10 +178,10 @@ again. The same OS account has interactive control, including approvals.
 Never copy a profile to create a second independent host with the same ID.
 
 Reopen the desktop after editing the host list. **New chat** shows registered
-folders grouped by host. Choose a folder or select an existing conversation.
+folders grouped by host. Browse for another folder or select an existing conversation.
 The composer shows where commands run. In the CLI, `/list` and `/switch` apply
-to the selected host. Specify a workspace by its ID, full path or unique
-folder name when more than one is available.
+to the selected host. Use `--workspace /absolute/path/on/host` for a new folder or specify a known
+workspace by its ID or unique folder name.
 
 If SSH drops, the desktop marks that host offline and keeps its last visible
 state in memory. Retry after restoring connectivity. The CLI can be reopened

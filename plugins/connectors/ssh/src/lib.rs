@@ -88,3 +88,8 @@ impl Connector for Ssh {
         })
     }
 }
+
+mod pairing;
+pub use pairing::authorize;
+#[cfg(feature = "device")]
+pub mod device;

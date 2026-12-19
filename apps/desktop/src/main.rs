@@ -48,6 +48,16 @@ fn start() -> Result<(Chat, Driver)> {
     Ok((Chat::attach(routes, catalog, first), driver))
 }
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("pair")) {
+        match char_host::pair(std::env::args().skip(2)) {
+            Ok(code) => println!("{code}"),
+            Err(e) => {
+                eprintln!("{e}\n{}", char_host::report(&e));
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() == Some(std::ffi::OsStr::new("bridge")) {
         let home = if args.next().as_deref() == Some(std::ffi::OsStr::new("--home")) {

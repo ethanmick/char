@@ -1,4 +1,4 @@
-.PHONY: desktop cli build release test test-ui help remote
+.PHONY: desktop cli build release test test-ui help remote ios ios-build ios-device ios-install
 
 desktop: ## Build and run the desktop app
 	cargo run --locked -p char-desktop
@@ -28,3 +28,15 @@ remote: ## Run the foreground application server
 
 help: ## List available commands
 	@awk -F ': ## ' '/^[a-z-]+: ## / { printf "  make %-10s %s\n", $$1, $$2 }' Makefile
+
+ios: ## Launch the Rust client on a booted iPhone simulator
+	./scripts/ios
+
+ios-build: ## Build a signed iPhone simulator app
+	./scripts/ios --build
+
+ios-device: ## Build and sign Char for iPhone
+	./scripts/ios --device
+
+ios-install: ## Build, sign and install on a connected iPhone
+	./scripts/ios --install

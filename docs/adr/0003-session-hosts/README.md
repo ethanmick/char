@@ -58,7 +58,7 @@ Char owns the application contract, identity, routing and execution policy. Conn
 
 **In v1, the profile owner’s OS account is the only principal for interactive clients.** Embedded access stays in process. Separate local clients use a private socket restricted to that account. Remote clients verify the SSH host and authenticate as that account on the execution host. A runtime ID identifies a destination and grants no access.
 
-The runtime enforces workspace restrictions, plugin grants and approvals on both paths. Record who requested an operation separately from how the connection authenticated. Future agent delegation requires explicit grants enforced by the destination for the requesting agent, target workspace and permitted actions. A connection established by the owner cannot by itself authorize an agent to start work. Separate users, device-specific roles and delegated approvals are outside v1.
+Owner clients can browse and register folders and control all sessions. Configured folders are suggestions. The runtime enforces session bindings, plugin grants and approvals on both paths. Record who requested an operation separately from how the connection authenticated. Future agent delegation requires explicit grants enforced by the destination for the requesting agent, target workspace and permitted actions. A connection established by the owner cannot by itself authorize an agent to start work. Separate users, device-specific roles and delegated approvals are outside v1.
 
 ## Two clients and a broken connection
 
@@ -84,7 +84,7 @@ The runtime enforces workspace restrictions, plugin grants and approvals on both
 
 Run the desktop with its own embedded runtime on the laptop and `char serve` as a service on the Mini. Start work in the Mini’s checkout from the laptop over SSH on the tailnet. Close the laptop. Open Char on the Mini, answer a pending approval, then reopen the laptop and inspect the same conversation and diff. Repeat with a scheduled task while both clients are closed. The [implementation design](design.md) describes the sequence and checks.
 
-Defer public relays, phone pairing, managed cloud provisioning, profile synchronization and live migration. A provisioned cloud host can use the same application contract. Moving work to another host requires an explicit handoff of context and files with authority at the destination.
+Defer public relays, managed cloud provisioning, profile synchronization and live migration. A provisioned cloud host can use the same application contract. Moving work to another host requires an explicit handoff of context and files with authority at the destination.
 
 ## Consequences
 

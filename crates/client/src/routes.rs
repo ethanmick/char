@@ -1,7 +1,7 @@
 //! Non-blocking routing for workspace plugins. One independent connection per profile.
 use crate::{
     Client,
-    directory::{Connector, Directory},
+    directory::{Connector, Directory, Host},
 };
 use char_api::{client::*, *};
 use std::{
@@ -12,6 +12,7 @@ use std::{
     time::Duration,
 };
 
+#[derive(Default)]
 pub struct Routes {
     pub local: RuntimeId,
     pub embedded: bool,
@@ -21,13 +22,16 @@ pub struct Routes {
 pub enum Action {
     Select(SessionRef),
     New(WorkspaceRef),
-    Folder(PathBuf),
+    Folder(RuntimeId, PathBuf),
+    Browse(RuntimeId, Uuid, Option<PathBuf>),
     Earlier(SessionRef, i64),
     Run(SessionRef, Guard, Command),
     Retry,
 }
 pub enum Event {
     Connected(Catalog),
+    Browsed(Uuid, Result<Folders>),
+    Registered(Workspace),
     Open(SessionRef, Snapshot),
     Older(SessionRef, Page),
     Delta(SessionRef, i64, String),
@@ -44,11 +48,31 @@ pub enum Event {
 pub type Driver = Box<dyn FnOnce(Box<dyn Fn(Event) + Send>) + Send>;
 type Events = mpsc::SyncSender<Event>;
 impl Routes {
+    /// Add one independently reconnecting host, with no embedded runtime.
+    pub fn add(&mut self, host: Host, connector: Arc<dyn Connector>) -> Driver {
+        let (tx, commands) = mpsc::sync_channel(64);
+        self.senders.insert(host.runtime, tx);
+        self.names.push((host.runtime, host.name.clone()));
+        Box::new(move |publish| {
+            let (events, out) = mpsc::sync_channel(128);
+            thread::spawn(move || {
+                reconnect(host.runtime, || connector.connect(&host), commands, events)
+            });
+            for event in out {
+                publish(event);
+            }
+        })
+    }
+    pub fn remove(&mut self, id: RuntimeId) {
+        self.senders.remove(&id);
+        self.names.retain(|(runtime, _)| *runtime != id);
+    }
+
     pub fn post(&self, id: RuntimeId, action: Action) -> Result<()> {
         let target = match &action {
             Action::Select(s) | Action::Earlier(s, _) | Action::Run(s, ..) => s.runtime,
             Action::New(w) => w.runtime,
-            Action::Folder(_) => self.local,
+            Action::Folder(runtime, _) | Action::Browse(runtime, ..) => *runtime,
             Action::Retry => id,
         };
         if target != id {
@@ -170,7 +194,7 @@ fn drive(
     loop {
         match rx.recv_timeout(Duration::from_millis(12)) {
             Ok(action) => {
-                let result = handle(client, &action);
+                let result = handle(client, &action, events);
                 match result {
                     Ok(Some(event)) => {
                         if let Event::Open(id, s) = &event {
@@ -249,11 +273,23 @@ fn drive(
     }
 }
 
-fn handle(client: &Client, action: &Action) -> Result<Option<Event>> {
+fn handle(client: &Client, action: &Action, events: &Events) -> Result<Option<Event>> {
     Ok(Some(match action {
         Action::Select(id) => Event::Open(*id, client.open(id.session)?),
-        Action::Folder(path) => {
-            return handle(client, &Action::New(client.endpoint.register(path)?.id));
+        Action::Browse(_, token, path) => {
+            let result = client.browse(path.clone());
+            if let Err(e) = &result
+                && e.site == "client.offline"
+            {
+                return Err(e.clone());
+            }
+            Event::Browsed(*token, result)
+        }
+        Action::Folder(_, path) => {
+            let workspace = client.register(path)?;
+            let id = workspace.id;
+            let _ = events.send(Event::Registered(workspace));
+            return handle(client, &Action::New(id), events);
         }
         Action::New(workspace) => {
             let catalog = client.catalog()?;

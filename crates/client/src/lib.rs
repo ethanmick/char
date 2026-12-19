@@ -27,14 +27,6 @@ pub fn unexpected() -> Failure {
 
 pub trait Endpoint: Send {
     fn call(&self, request: Request) -> Result<Reply>;
-    /// Only a trusted in-process owner may introduce a new filesystem path.
-    fn register(&self, _path: &Path) -> Result<Workspace> {
-        Err(Failure::new(
-            "workspace.unregistered",
-            "Choose a folder shared by the host.",
-            "folder outside the workspace registry",
-        ))
-    }
 }
 
 pub struct Publisher {
@@ -108,6 +100,21 @@ impl Client {
         SessionRef {
             runtime: self.runtime,
             session,
+        }
+    }
+    pub fn register(&self, path: &Path) -> Result<Workspace> {
+        match self
+            .endpoint
+            .call(Request::Register(self.runtime, path.into()))?
+        {
+            Reply::Registered(w) if w.id.runtime == self.runtime => Ok(w),
+            _ => Err(unexpected()),
+        }
+    }
+    pub fn browse(&self, path: Option<std::path::PathBuf>) -> Result<Folders> {
+        match self.endpoint.call(Request::Browse(self.runtime, path))? {
+            Reply::Folders(f) => Ok(f),
+            _ => Err(unexpected()),
         }
     }
     pub fn catalog(&self) -> Result<Catalog> {

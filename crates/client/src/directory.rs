@@ -78,3 +78,11 @@ impl Directory {
         fs::rename(tmp, home.join("hosts.json")).map_err(invalid)
     }
 }
+
+/// Pairing setup belongs to the transport, never to the chat workspace.
+pub trait Pairing: Connector {
+    fn begin(&self) -> Result<String>;
+    fn command(&self, request: &str) -> String;
+    fn finish(&self, request: &str, response: &str) -> Result<Host>;
+    fn forget(&self, host: &Host) -> Result<()>;
+}

@@ -10,9 +10,8 @@ use std::{
 };
 
 enum Job {
-    Attach(Uuid, Publisher, bool),
+    Attach(Uuid, Publisher),
     Detach(Uuid),
-    Register(PathBuf, mpsc::Sender<Result<Workspace>>),
     Call(Uuid, Request, mpsc::Sender<Result<Reply>>),
     Warning(Failure),
     Shutdown,
@@ -26,25 +25,20 @@ pub struct Handle {
 struct Native {
     handle: Handle,
     id: Uuid,
-    trusted: bool,
 }
 impl Endpoint for Native {
     fn call(&self, request: Request) -> Result<Reply> {
-        let (tx, rx) = mpsc::channel();
-        self.handle
-            .tx
-            .send(Job::Call(self.id, request, tx))
-            .map_err(offline)?;
-        rx.recv().map_err(offline)?
-    }
-    fn register(&self, path: &Path) -> Result<Workspace> {
-        if !self.trusted {
-            return Err(denied());
+        // A slow mounted directory must not block the runtime's work loop.
+        if let Request::Browse(runtime, path) = request {
+            if runtime != self.handle.runtime {
+                return Err(denied());
+            }
+            return browse(path).map(Reply::Folders);
         }
         let (tx, rx) = mpsc::channel();
         self.handle
             .tx
-            .send(Job::Register(path.into(), tx))
+            .send(Job::Call(self.id, request, tx))
             .map_err(offline)?;
         rx.recv().map_err(offline)?
     }
@@ -59,23 +53,14 @@ impl Handle {
         let _ = self.tx.send(Job::Warning(warning));
     }
     pub fn attach(&self) -> Result<Client> {
-        self.connect(true)
-    }
-    pub(crate) fn restricted(&self) -> Result<Client> {
-        self.connect(false)
-    }
-    fn connect(&self, trusted: bool) -> Result<Client> {
         let id = Uuid::new_v4();
         let (updates, inbox) = subscription();
-        self.tx
-            .send(Job::Attach(id, updates, trusted))
-            .map_err(offline)?;
+        self.tx.send(Job::Attach(id, updates)).map_err(offline)?;
         Ok(Client {
             runtime: self.runtime,
             endpoint: Box::new(Native {
                 handle: self.clone(),
                 id,
-                trusted,
             }),
             inbox,
         })
@@ -86,19 +71,36 @@ pub struct Owner {
     worker: Option<thread::JoinHandle<Result<()>>>,
 }
 impl Owner {
-    pub fn start(runtime: Runtime<Sqlite>, config: &Config, shared: &[PathBuf]) -> Result<Self> {
+    pub fn start(
+        runtime: Runtime<Sqlite>,
+        config: &Config,
+        suggestions: &[PathBuf],
+    ) -> Result<Self> {
         let id = runtime.storage().runtime_id()?;
         let mut worker = Worker {
             runtime,
             id,
             default: config.default_harness.clone(),
             folders: vec![],
-            shared: vec![],
             observers: HashMap::new(),
         };
-        for folder in shared {
-            let entry = worker.register(folder)?;
-            worker.shared.push(entry.id);
+        for folder in suggestions {
+            if !folder.is_absolute() {
+                return Err(Failure::new(
+                    "config.workspaces",
+                    "Use absolute paths for suggested folders.",
+                    "relative workspace path",
+                ));
+            }
+            if folder.is_dir() {
+                worker.register(folder)?;
+            }
+        }
+        // A missing checkout must not hide history or prevent startup.
+        for session in worker.runtime.sessions()? {
+            if let Some(folder) = session.workspace {
+                worker.remember(folder)?;
+            }
         }
         let (tx, rx) = mpsc::sync_channel(128);
         let interval = Duration::from_millis(config.tick_ms);
@@ -145,7 +147,6 @@ impl Drop for Owner {
 
 struct Observer {
     updates: Publisher,
-    trusted: bool,
     selected: Option<SessionId>,
 }
 struct Worker {
@@ -153,22 +154,54 @@ struct Worker {
     id: RuntimeId,
     default: String,
     folders: Vec<Workspace>,
-    shared: Vec<WorkspaceRef>,
     observers: HashMap<Uuid, Observer>,
 }
 fn denied() -> Failure {
     Failure::new(
         "host.workspace",
-        "Choose a workspace shared by this host and reconnect.",
+        "Choose an existing folder on this host and try again.",
         "unregistered, changed or inaccessible workspace or wrong runtime",
     )
 }
+fn browse(path: Option<PathBuf>) -> Result<Folders> {
+    let requested = path
+        .or_else(|| env::var_os("HOME").map(PathBuf::from))
+        .unwrap_or_else(|| "/".into());
+    if !requested.is_absolute() {
+        return Err(denied());
+    }
+    let failed = |e: io::Error| {
+        Failure::new(
+            "host.browse",
+            "Can’t read this folder. Choose another folder or check its permissions.",
+            format!("list {}: {e}", requested.display()),
+        )
+    };
+    let path = requested.canonicalize().map_err(failed)?;
+    let mut children = Vec::new();
+    for entry in fs::read_dir(&path).map_err(failed)? {
+        let entry = entry.map_err(failed)?;
+        if let Ok(name) = entry.file_name().into_string()
+            && entry.path().is_dir()
+        {
+            children.push(name);
+        }
+    }
+    children.sort_by_cached_key(|n| (n.starts_with('.'), n.to_lowercase()));
+    Ok(Folders { path, children })
+}
 impl Worker {
     fn register(&mut self, path: &Path) -> Result<Workspace> {
+        if !path.is_absolute() {
+            return Err(denied());
+        }
         let path = path.canonicalize().map_err(|_| denied())?;
         if !path.is_dir() {
             return Err(denied());
         }
+        self.remember(path)
+    }
+    fn remember(&mut self, path: PathBuf) -> Result<Workspace> {
         if let Some(w) = self.folders.iter().find(|w| w.path == path) {
             return Ok(w.clone());
         }
@@ -180,20 +213,11 @@ impl Worker {
         self.folders.push(workspace.clone());
         Ok(workspace)
     }
-    fn is_shared(&self, s: &Session) -> bool {
-        self.folders
-            .iter()
-            .any(|w| self.shared.contains(&w.id) && Some(&w.path) == s.workspace.as_ref())
-    }
-    fn session(&self, target: SessionRef, trusted: bool) -> Result<Session> {
+    fn session(&self, target: SessionRef) -> Result<Session> {
         if self.id != target.runtime {
             return Err(denied());
         }
-        let s = self.runtime.session(target.session)?;
-        if !trusted && !self.is_shared(&s) {
-            return Err(denied());
-        }
-        Ok(s)
+        self.runtime.session(target.session)
     }
     fn page(&self, id: SessionId, before: Option<i64>, limit: usize) -> Result<Page> {
         let limit = limit.clamp(1, 199);
@@ -217,7 +241,6 @@ impl Worker {
             return Ok(());
         }
         let session = self.runtime.session(id)?;
-        let shared = self.is_shared(&session);
         let draft = if matches!(
             change,
             Some(
@@ -231,9 +254,6 @@ impl Worker {
             None
         };
         for observer in self.observers.values() {
-            if !shared && !observer.trusted {
-                continue;
-            }
             let full = observer.selected == Some(id);
             if !full && matches!(change, Some(Change::Checkpoint)) {
                 continue;
@@ -247,31 +267,26 @@ impl Worker {
         Ok(())
     }
     fn call(&mut self, client: Uuid, request: Request) -> Result<Reply> {
-        let trusted = self
-            .observers
-            .get(&client)
-            .ok_or_else(|| offline("missing subscription"))?
-            .trusted;
+        if !self.observers.contains_key(&client) {
+            return Err(offline("missing subscription"));
+        }
         Ok(match request {
+            Request::Browse(..) => unreachable!("handled before dispatch"),
+            Request::Register(runtime, path) => {
+                if runtime != self.id {
+                    return Err(denied());
+                }
+                Reply::Registered(self.register(&path)?)
+            }
             Request::Catalog => Reply::Catalog(Catalog {
                 runtime: self.id,
                 default_harness: self.default.clone(),
                 harnesses: self.runtime.harnesses(),
-                workspaces: self
-                    .folders
-                    .iter()
-                    .filter(|w| trusted || self.shared.contains(&w.id))
-                    .cloned()
-                    .collect(),
-                sessions: self
-                    .runtime
-                    .sessions()?
-                    .into_iter()
-                    .filter(|s| trusted || self.is_shared(s))
-                    .collect(),
+                workspaces: self.folders.clone(),
+                sessions: self.runtime.sessions()?,
             }),
             Request::Open(target) => {
-                let session = self.session(target, trusted)?;
+                let session = self.session(target)?;
                 let page = self.page(session.id, None, 50)?;
                 let draft = self.runtime.draft(session.id)?;
                 self.observers.get_mut(&client).unwrap().selected = Some(session.id);
@@ -282,7 +297,7 @@ impl Worker {
                 })
             }
             Request::History(target, before, limit) => {
-                let session = self.session(target, trusted)?;
+                let session = self.session(target)?;
                 Reply::History(self.page(session.id, before, limit)?)
             }
             Request::Create {
@@ -294,7 +309,7 @@ impl Worker {
                 let entry = self
                     .folders
                     .iter()
-                    .find(|w| w.id == workspace && (trusted || self.shared.contains(&w.id)))
+                    .find(|w| w.id == workspace)
                     .ok_or_else(denied)?;
                 verify(&entry.path)?;
                 let session = self
@@ -312,7 +327,7 @@ impl Worker {
                 expected,
                 command,
             } => {
-                let s = self.session(target, trusted)?;
+                let s = self.session(target)?;
                 if matches!(
                     command,
                     Command::Submit(_) | Command::Steer(_) | Command::Decide(true)
@@ -331,12 +346,11 @@ impl Worker {
         let mut next = Instant::now() + interval;
         loop {
             match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
-                Ok(Job::Attach(id, updates, trusted)) => {
+                Ok(Job::Attach(id, updates)) => {
                     self.observers.insert(
                         id,
                         Observer {
                             updates,
-                            trusted,
                             selected: None,
                         },
                     );
@@ -344,14 +358,11 @@ impl Worker {
                 Ok(Job::Detach(id)) => {
                     self.observers.remove(&id);
                 }
-                Ok(Job::Register(path, tx)) => {
-                    let _ = tx.send(self.register(&path));
-                }
                 Ok(Job::Call(id, req, tx)) => {
                     let _ = tx.send(self.call(id, req));
                 }
                 Ok(Job::Warning(warning)) => {
-                    for observer in self.observers.values().filter(|o| o.trusted) {
+                    for observer in self.observers.values() {
                         observer.updates.push(Notice::Warning(warning.clone()));
                     }
                 }

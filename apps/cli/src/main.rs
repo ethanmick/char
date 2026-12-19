@@ -179,13 +179,25 @@ impl App {
             local.client
         };
         let mut catalog = client.catalog()?;
-        if owner.is_some() {
-            let w = client.endpoint.register(&folder)?;
+        let absolute = opts
+            .workspace
+            .as_deref()
+            .map(Path::new)
+            .filter(|p| p.is_absolute());
+        let local_default =
+            (opts.host.is_none() && opts.workspace.is_none() && opts.session.is_none())
+                .then_some(folder.as_path());
+        let mut registered = None;
+        if let Some(path) = absolute.or(local_default) {
+            let w = client.register(path)?;
             if !catalog.workspaces.iter().any(|x| x.id == w.id) {
-                catalog.workspaces.push(w);
+                catalog.workspaces.push(w.clone());
             }
+            registered = Some(w);
         }
-        let workspace = if let Some(requested) = &opts.workspace {
+        let workspace = if registered.is_some() {
+            registered.as_ref()
+        } else if let Some(requested) = &opts.workspace {
             let mut matches = catalog.workspaces.iter().filter(|w| {
                 w.id.workspace.to_string() == *requested
                     || w.path == Path::new(requested)
@@ -219,7 +231,7 @@ impl App {
         .ok_or_else(|| {
             Failure::new(
                 "cli.workspace.select",
-                "Choose a shared folder with --workspace. Use char workspaces to list folders.",
+                "Use --workspace with an absolute host path or a known folder name.",
                 "missing or ambiguous workspace",
             )
         })?
@@ -674,6 +686,10 @@ fn usage() -> Failure {
     )
 }
 fn run() -> Result<ExitCode> {
+    if env::args().nth(1).as_deref() == Some("pair") {
+        println!("{}", char_host::pair(env::args().skip(2))?);
+        return Ok(ExitCode::SUCCESS);
+    }
     let mut home = char_host::home();
     let mut opts = Options::default();
     let mut args = env::args().skip(1);
@@ -688,6 +704,7 @@ char [--home DIR] [--share | --attach | --host NAME] [--workspace PATH_OR_ID] [-
 char serve [--home DIR]
 char bind --session ID --workspace ABSOLUTE_PATH [--home DIR]
 char bridge [--home DIR]
+char pair DEVICE_KEY [--host ADDRESS] [--port PORT] [--home DIR] [--host-key PATH]
 char hosts [add NAME SSH_DESTINATION [--bin PATH] [--profile DIR] | remove NAME]
 char workspaces [--host NAME]
 

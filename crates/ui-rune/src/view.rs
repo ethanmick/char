@@ -1,101 +1,24 @@
 use super::*;
+use crate::shared::*;
 use char_api::Activity;
 use rune::{
-    Color, Cursor, Cx, El, Icon, ScrollSpec, TextStyle, auto_grow, col, el, icon, row, text,
-    text_input,
+    Color, Cursor, Cx, El, ScrollSpec, TextStyle, auto_grow, col, el, icon, row, text_input,
 };
-use rune_kit_core::{Kit, Markdown, MarkdownStyle, glyphs as g};
-
-static EMBER: Icon = Icon {
-    name: "char-ember",
-    view: 64.,
-    body: r##"
-<path fill="#f45126" d="M37 2c4 13-5 19-4 27 7-2 11-8 12-13 10 9 14 21 9 32-4 9-12 14-23 14C17 62 7 53 7 40 7 24 24 18 37 2Z"/>
-<path fill="#ff9038" d="M26 20c-2 15 7 16 11 23 4-2 7-7 8-11 7 17-3 30-15 30-12 0-19-9-19-18 0-10 6-16 15-24Z"/>
-<path fill="#ffc354" d="M31 36c-1 9 10 11 9 18-1 5-5 8-10 8-6 0-10-5-10-10 0-6 6-9 11-16Z"/>"##,
-};
-macro_rules! symbol {
-    ($id:ident, $paths:literal) => {static $id:Icon=Icon{name:stringify!($id),view:24.,body:concat!(r#"<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75">"#,$paths,"</g>")};};
-}
-symbol!(
-    SIDE,
-    r#"<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/>"#
-);
-symbol!(
-    PEN,
-    r#"<path d="M12 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-6M10 11l8-8 3 3-8 8-4 1z"/>"#
-);
-symbol!(
-    SEND,
-    r#"<path stroke-width="2.35" d="M12 20V4m-7 7 7-7 7 7"/>"#
-);
-symbol!(
-    TERMINAL,
-    r#"<rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="m7 9 3 3-3 3m6 0h4"/>"#
-);
-symbol!(
-    BUBBLE,
-    r#"<path d="M5 17a8 8 0 0 1-2-5.5C3 7 7 4 12 4s9 3 9 7.5-4 7.5-9 7.5c-1.2 0-2.4-.2-3.4-.5L4 20z"/>"#
-);
-
-struct Theme {
-    dark: bool,
-    paper: Color,
-    rail: Color,
-    raised: Color,
-    ink: Color,
-    muted: Color,
-    line: Color,
-    soft: Color,
-    accent: Color,
-}
-impl Theme {
-    fn new(dark: bool) -> Self {
-        let c = |a, b| Color::srgb(if dark { b } else { a });
-        Self {
-            dark,
-            paper: c(0xfffefd, 0x20201f),
-            rail: c(0xf6f5f2, 0x191918),
-            raised: c(0xffffff, 0x2b2b29),
-            ink: c(0x242422, 0xf2f1ef),
-            muted: c(0x706e68, 0xb9b7b1),
-            line: c(0xe5e3de, 0x3f3f3b),
-            soft: c(0xedece8, 0x343431),
-            accent: c(0xd34b1f, 0xff9260),
-        }
+use rune_kit_core::glyphs as g;
+impl Conversation for Window {
+    fn chat(&mut self) -> &mut Chat {
+        &mut self.chat
     }
-    fn button(&self, key: impl Into<String>, name: impl Into<String>) -> El {
-        row()
-            .key(key.into())
-            .label(name.into())
-            .role("button")
-            .focusable(true)
-            .center()
-            .gap(7.)
-            .cursor(Cursor::Pointer)
-            .h(32.)
-            .radius(8.)
-            .hover(self.ink.alpha(0.06))
-            .press(self.ink.alpha(0.1))
-            .press_scale(0.97)
+    fn copied(&mut self, id: i64) {
+        self.copied = Some(id);
     }
-    fn icon_button(&self, key: &str, name: &str, glyph: &'static Icon) -> El {
-        self.button(key, name)
-            .help(name.to_owned())
-            .w(32.)
-            .child(icon(glyph, 17.).color(self.muted))
+    fn toggle_details(&mut self) {
+        self.details = !self.details;
+    }
+    fn hide_details(&mut self) {
+        self.details = false;
     }
 }
-
-fn label(s: impl Into<String>, n: f32, w: f32, color: Color) -> El {
-    text(s.into())
-        .font(TextStyle::new(n, w).lh((n * 1.43).round()))
-        .color(color)
-}
-fn spacer() -> El {
-    el().grow(1.).min_w(0.)
-}
-
 fn sidebar(w: &Window, t: &Theme, width: f32) -> El {
     let search = text_input(&w.search, TextStyle::new(13., 420.))
         .key("search")
@@ -201,7 +124,7 @@ fn sidebar(w: &Window, t: &Theme, width: f32) -> El {
                 }
                 list = list.child(button);
             }
-            if index == 0 && w.chat.embedded() && host.online {
+            if index == 0 && host.online {
                 list = list.child(
                     t.button("other-folder", "Choose another folder on this Mac")
                         .px(10.)
@@ -209,6 +132,18 @@ fn sidebar(w: &Window, t: &Theme, width: f32) -> El {
                         .child(icon(&g::FOLDER, 16.).color(t.muted))
                         .child(label("Other folder…", 13., 420., t.ink).grow(1.))
                         .on_press(Window::local_folder),
+                );
+            } else if host.online {
+                list = list.child(
+                    t.button(
+                        format!("browse-{runtime}"),
+                        format!("Browse folders on {}", host.name),
+                    )
+                    .px(10.)
+                    .gap(9.)
+                    .child(icon(&g::FOLDER, 16.).color(t.muted))
+                    .child(label("Browse folders…", 13., 420., t.ink).grow(1.))
+                    .on_press(move |w: &mut Window| w.chat.browse(runtime, None)),
                 );
             }
             continue;
@@ -296,6 +231,9 @@ fn sidebar(w: &Window, t: &Theme, width: f32) -> El {
             .px(10.),
         )
     }
+    if w.choosing && w.chat.browsing.is_some() {
+        list = folder_list::<Window>(&w.chat, t);
+    }
     col()
         .key("sidebar")
         .h_full()
@@ -326,11 +264,19 @@ fn sidebar(w: &Window, t: &Theme, width: f32) -> El {
                 .on_press(Window::new_chat)
         })
         .child(if w.choosing {
-            row()
-                .px(10.)
-                .h(34.)
-                .center_y()
-                .child(label("Choose a workspace", 13., 540., t.ink))
+            row().px(10.).h(34.).center_y().child(
+                label(
+                    w.chat
+                        .browsing
+                        .as_ref()
+                        .and_then(|(id, _)| w.chat.hosts.iter().find(|h| h.id == *id))
+                        .map_or("Choose a workspace", |h| h.name.as_str()),
+                    13.,
+                    540.,
+                    t.ink,
+                )
+                .truncate(),
+            )
         } else {
             find
         })
@@ -353,226 +299,6 @@ fn sidebar(w: &Window, t: &Theme, width: f32) -> El {
                 .child(icon(&EMBER, 22.))
                 .child(label("Char", 14., 640., t.ink)),
         )
-}
-
-fn transcript(w: &Window, t: &Theme, width: f32) -> El {
-    let kit = Kit::neutral(t.dark);
-    let style = MarkdownStyle::from_kit(&kit)
-        .body_font(TextStyle::new(15., 400.).lh(23.))
-        .text(t.ink);
-    let chat = &w.chat;
-    let mut list = col()
-        .key(format!("messages-{}", chat.selected.unwrap_or_default()))
-        .w_full()
-        .py(18.)
-        .gap(16.);
-    if chat.older {
-        list = list.child(
-            t.button("earlier", "Load earlier messages")
-                .child(label("Load earlier messages", 13., 520., t.muted))
-                .on_press(|w: &mut Window| w.chat.earlier()),
-        );
-    }
-    let busy = chat
-        .current()
-        .is_some_and(|c| c.session.activity == Activity::Running);
-    for (i, item) in chat.items.iter().enumerate() {
-        let last = i + 1 == chat.items.len();
-        let key = format!("item-{}", item.id);
-        let body = match item.kind {
-            Kind::Assistant => {
-                let live = last && busy;
-                let md = Markdown::new(&item.text)
-                    .style(style.clone())
-                    .selectable(true)
-                    .wrap_anywhere(true)
-                    .streaming(live)
-                    .streaming_motion(true)
-                    .on_link_tx(|_: &mut Window, url, tx| {
-                        if url.starts_with("https://") || url.starts_with("http://") {
-                            let _ = tx.open_url(url);
-                        }
-                    })
-                    .build(&kit);
-                let mut response = col().w_full().gap(5.).child(md);
-                if !live {
-                    let id = item.id;
-                    response = response.child(
-                        row().child(
-                            t.icon_button(
-                                &format!("copy-{id}"),
-                                "Copy response",
-                                if w.copied == Some(id) {
-                                    &g::CHECK
-                                } else {
-                                    &g::COPY
-                                },
-                            )
-                            .size(26., 26.)
-                            .on_press(
-                                move |w: &mut Window, tx: &mut Tx| {
-                                    if let Some(m) = w.chat.items.iter().find(|m| m.id == id) {
-                                        tx.copy(m.text.clone());
-                                        w.copied = Some(id);
-                                    }
-                                },
-                            ),
-                        ),
-                    );
-                }
-                response
-            }
-            Kind::User | Kind::Steering => col().w_full().items_end().child(
-                col()
-                    .max_w(width * 0.85)
-                    .radius(17.)
-                    .px(16.)
-                    .py(11.)
-                    .fill(t.soft)
-                    .child(
-                        label(&item.text, 15., 400., t.ink)
-                            .wrap_anywhere()
-                            .selectable(true),
-                    ),
-            ),
-            Kind::Tool => row()
-                .gap(8.)
-                .center_y()
-                .child(icon(&TERMINAL, 15.).color(t.muted))
-                .child(
-                    label(&item.text, 12., 460., t.muted)
-                        .grow(1.)
-                        .min_w(0.)
-                        .wrap_anywhere()
-                        .selectable(true),
-                ),
-            Kind::Approval
-                if last
-                    && chat
-                        .current()
-                        .is_some_and(|c| c.session.activity == Activity::AwaitingApproval) =>
-            {
-                continue;
-            }
-            Kind::Status if last && chat.error().is_some() => continue,
-            _ => label(&item.text, 13., 470., t.muted)
-                .wrap_anywhere()
-                .selectable(true),
-        };
-        list = list.child(body.key(key));
-    }
-    if chat.online() && busy && !chat.items.last().is_some_and(|i| i.kind == Kind::Assistant) {
-        list = list.child(
-            row()
-                .center_y()
-                .gap(8.)
-                .child(
-                    rune_kit_core::Spinner::new()
-                        .size(15.)
-                        .color(t.accent)
-                        .build(&kit),
-                )
-                .child(label("Working…", 13., 500., t.muted)),
-        );
-    }
-    col()
-        .key("timeline")
-        .grow(1.)
-        .min_h(0.)
-        .w_full()
-        .scroll(ScrollSpec::stick_bottom())
-        .child(list)
-}
-
-fn notice(w: &Window, t: &Theme) -> El {
-    let mut n = col().key("notices").w_full().gap(7.);
-    let panel = || col().radius(13.).padding(12.).gap(6.).fill(t.rail);
-    if let Some(e) = w.chat.error() {
-        let mut bar = row()
-            .center_y()
-            .gap(8.)
-            .child(
-                label(&e.message, 13., 460., t.ink)
-                    .grow(1.)
-                    .min_w(0.)
-                    .wrap_anywhere(),
-            )
-            .child(
-                t.button("details", "Details")
-                    .px(8.)
-                    .child(label("Details", 13., 550., t.ink))
-                    .on_press(|w: &mut Window| w.details = !w.details),
-            );
-        if w.chat.conflict() && w.chat.online() {
-            bar = bar.child(
-                t.button("reload", "Reload host draft")
-                    .px(8.)
-                    .child(label("Reload draft", 13., 550., t.ink))
-                    .on_press(|w: &mut Window| w.chat.reload()),
-            );
-        } else if w.chat.connected() && w.chat.host().is_none_or(|h| h.online) {
-            bar = bar.child(t.icon_button("dismiss", "Dismiss", &g::CLOSE).on_press(
-                |w: &mut Window| {
-                    w.chat.dismiss();
-                    w.details = false;
-                },
-            ));
-        }
-        let mut card = panel().child(bar);
-        if w.details {
-            let report = format!(
-                "Char {} · {}\n{}",
-                env!("CARGO_PKG_VERSION"),
-                e.site,
-                e.condition
-            );
-            card = card.child(
-                row()
-                    .center_y()
-                    .gap(6.)
-                    .child(
-                        label(&report, 12., 420., t.muted)
-                            .grow(1.)
-                            .min_w(0.)
-                            .wrap_anywhere()
-                            .selectable(true),
-                    )
-                    .child(
-                        t.icon_button("copy-report", "Copy report", &g::COPY)
-                            .on_press(move |_: &mut Window, tx: &mut Tx| tx.copy(report.clone())),
-                    ),
-            );
-        }
-        n = n.child(card);
-    }
-    if w.chat.online()
-        && let Some(c) = w.chat.current()
-        && c.session.activity == Activity::AwaitingApproval
-        && let Some(item) = w.chat.items.iter().rev().find(|i| i.kind == Kind::Approval)
-    {
-        let mut actions = row().gap(8.).justify_end();
-        for (yes, title) in [(false, "Decline"), (true, "Allow once")] {
-            actions = actions.child(
-                t.button(if yes { "allow" } else { "deny" }, title)
-                    .px(12.)
-                    .fill(if yes { t.ink } else { t.raised })
-                    .child(label(title, 13., 540., if yes { t.paper } else { t.ink }))
-                    .on_press(move |w: &mut Window| w.chat.decide(yes)),
-            );
-        }
-        n = n.child(
-            panel()
-                .child(
-                    col().max_h(92.).scroll(ScrollSpec::default()).child(
-                        label(&item.text, 14., 470., t.ink)
-                            .selectable(true)
-                            .wrap_anywhere(),
-                    ),
-                )
-                .child(actions),
-        );
-    }
-    n
 }
 
 fn composer(w: &Window, t: &Theme, width: f32) -> El {
@@ -756,7 +482,11 @@ pub fn render(w: &Window, cx: &mut Cx<Window>) -> El {
                     .gap(16.)
                     .child(icon(&EMBER, 42.))
                     .child(label("Couldn’t open Char", 21., 570., t.ink))
-                    .child(col().w((width - 64.).min(530.)).child(notice(w, t)))
+                    .child(
+                        col()
+                            .w((width - 64.).min(530.))
+                            .child(notice::<Window>(&w.chat, w.details, t)),
+                    )
                     .child(
                         t.button("retry", "Retry")
                             .px(18.)
@@ -831,7 +561,7 @@ pub fn render(w: &Window, cx: &mut Cx<Window>) -> El {
             );
         }
     } else {
-        content = content.child(transcript(w, t, col_w));
+        content = content.child(transcript::<Window>(&w.chat, w.copied, t, col_w));
     }
     if w.chat.current().is_none() {
         content = content.child(
@@ -842,7 +572,9 @@ pub fn render(w: &Window, cx: &mut Cx<Window>) -> El {
                 .on_press(Window::new_chat),
         );
     }
-    content = content.child(notice(w, t)).child(composer(w, t, col_w));
+    content = content
+        .child(notice::<Window>(&w.chat, w.details, t))
+        .child(composer(w, t, col_w));
     if welcome {
         content = content.child(el().grow(1.35));
     }
