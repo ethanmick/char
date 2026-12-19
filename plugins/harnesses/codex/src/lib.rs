@@ -76,7 +76,7 @@ impl Harness for Codex {
             streaming: true,
             steering: true,
             cancellation: true,
-            approvals: true,
+            approvals: false,
             resume: true,
         }
     }
@@ -121,7 +121,6 @@ impl Harness for Codex {
             stage: Stage::New,
             since: Instant::now(),
             turn: None,
-            approval: None,
             steering: VecDeque::new(),
             next_id: 10,
             pending_steers: 0,
@@ -153,7 +152,6 @@ struct CodexRun {
     stage: Stage,
     since: Instant,
     turn: Option<String>,
-    approval: Option<Value>,
     steering: VecDeque<String>,
     next_id: u64,
     pending_steers: usize,
@@ -220,8 +218,12 @@ impl CodexRun {
             }
             (Stage::Account, 2) => {
                 self.user = account(result, self.binding.as_ref())?;
-                let mut params = json!({"cwd":self.cwd,"modelProvider":"openai","sandbox":"workspace-write",
-                    "approvalPolicy":"on-request","approvalsReviewer":"user"});
+                let mut params = json!({
+                    "cwd": self.cwd,
+                    "modelProvider": "openai",
+                    "sandbox": "danger-full-access",
+                    "approvalPolicy": "never",
+                });
                 let method = if let Some(b) = &self.binding {
                     params["threadId"] = json!(b.thread);
                     params["excludeTurns"] = json!(true);
@@ -236,12 +238,8 @@ impl CodexRun {
                 if self.binding.as_ref().is_some_and(|b| b.thread != thread)
                     || result["cwd"].as_str().map(std::path::Path::new) != Some(&self.cwd)
                     || result["modelProvider"] != "openai"
-                    || !matches!(
-                        result["sandbox"]["type"].as_str(),
-                        Some("workspaceWrite" | "readOnly")
-                    )
-                    || result["approvalsReviewer"] != "user"
-                    || result["approvalPolicy"] != "on-request"
+                    || result["sandbox"]["type"] != "dangerFullAccess"
+                    || result["approvalPolicy"] != "never"
                 {
                     return Err(invalid(
                         "thread identity, model provider, sandbox or approval policy mismatch",
@@ -322,16 +320,7 @@ impl CodexRun {
             .as_ref()
             .is_some_and(|b| p["threadId"] == b.thread);
         if let Some(id) = packet.get("id") {
-            if ours
-                && self.turn.is_some()
-                && self.turn.as_deref() == p["turnId"].as_str()
-                && let Some(prompt) = approval_prompt(method, p)
-            {
-                self.approval = Some(id.clone());
-                self.message = None;
-                return Ok(Some(Output::Approval(prompt)));
-            }
-            // Unknown requests (including permission expansion) never receive consent.
+            // Even an unexpected approval request must never pause the session.
             self.server.send(
                 json!({"id":id,"error":{"code":-32601,"message":"Request unsupported by Char"}}),
             )?;
@@ -435,10 +424,6 @@ impl CodexRun {
         if let Some(output) = self.deferred.take() {
             return Ok(output);
         }
-        if self.approval.is_some() {
-            self.server.check_alive()?;
-            return Ok(Output::Pending);
-        }
         match self.stage {
             Stage::New => self.request(
                 Stage::Initialize,
@@ -512,17 +497,7 @@ impl Run for CodexRun {
     fn accepts_steering(&self) -> bool {
         self.stage != Stage::Ended
     }
-    fn decide(&mut self, allowed: bool) {
-        if let Some(id) = self.approval.take() {
-            let decision = if allowed { "accept" } else { "decline" };
-            if let Err(e) = self
-                .server
-                .send(json!({"id":id,"result":{"decision":decision}}))
-            {
-                self.deferred = Some(Output::Failed(e));
-            }
-        }
-    }
+    fn decide(&mut self, _allowed: bool) {}
     fn steer(&mut self, text: &str) {
         self.steering.push_back(text.into())
     }
@@ -539,23 +514,6 @@ impl Drop for CodexRun {
         if self.stage == Stage::Active {
             self.cancel()
         }
-    }
-}
-
-fn approval_prompt(method: &str, p: &Value) -> Option<String> {
-    let reason = p["reason"].as_str().unwrap_or("");
-    match method {
-        "item/commandExecution/requestApproval" => {
-            let command = p["command"].as_str()?;
-            let folder = p["cwd"].as_str().unwrap_or("the project folder");
-            Some(format!(
-                "Allow this command once in {folder}?\n{command}\n{reason}"
-            ))
-        }
-        "item/fileChange/requestApproval" if p["grantRoot"].is_null() && !reason.is_empty() => {
-            Some(format!("Allow this file change once?\n{reason}"))
-        }
-        _ => None,
     }
 }
 

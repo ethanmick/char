@@ -98,13 +98,6 @@ impl Server {
             .map_err(|_| disconnected())
     }
 
-    pub fn check_alive(&mut self) -> Result<()> {
-        match self.child.try_wait() {
-            Ok(None) => Ok(()),
-            _ => Err(disconnected()),
-        }
-    }
-
     pub fn read(&self) -> Result<Option<Value>> {
         match self.incoming.try_recv() {
             Ok(packet) => Ok(Some(packet)),

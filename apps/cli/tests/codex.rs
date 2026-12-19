@@ -14,7 +14,6 @@ fn emit(packet: Value) {
 
 fn server() {
     let scenario = env::var("SCENARIO").unwrap_or_default();
-    let mut input = String::new();
     let mut turns = 0;
     for line in io::stdin().lock().lines() {
         let msg: Value = serde_json::from_str(&line.unwrap()).unwrap();
@@ -64,23 +63,29 @@ fn server() {
                         continue;
                     }
                 }
-                assert_eq!(params["approvalPolicy"], "on-request");
-                assert_eq!(params["sandbox"], "workspace-write");
-                reply(
-                    json!({"thread":{"id":"thread-1"},"modelProvider":"openai","sandbox":{"type":"workspaceWrite"},
-                    "approvalPolicy":"on-request","approvalsReviewer":"user","cwd":params["cwd"]}),
-                );
+                assert_eq!(params["approvalPolicy"], "never");
+                assert_eq!(params["sandbox"], "danger-full-access");
+                let mut result = json!({
+                    "thread": {"id":"thread-1"}, "modelProvider":"openai", "cwd":params["cwd"],
+                    "sandbox":{"type":"dangerFullAccess"}, "approvalPolicy":"never"
+                });
+                match scenario.as_str() {
+                    "sandboxed" => result["sandbox"]["type"] = json!("workspaceWrite"),
+                    "interactive" => result["approvalPolicy"] = json!("on-request"),
+                    _ => {}
+                }
+                reply(result);
             }
             "turn/start" => {
                 turns += 1;
                 assert_eq!(turns, 1);
-                input = params["input"][0]["text"].as_str().unwrap().to_owned();
                 reply(json!({"turn":{"id":"t"}}));
-                match input.as_str() {
-                    "approve" | "deny" => {
+                match params["input"][0]["text"].as_str().unwrap() {
+                    item @ ("commandExecution" | "fileChange") => {
                         emit(
-                            json!({"id":"request-9","method":"item/commandExecution/requestApproval",
-                            "params":{"threadId":"thread-1","turnId":"t","itemId":"cmd","command":"echo sample","cwd":"/tmp"}}),
+                            json!({"id":"request-9","method":format!("item/{item}/requestApproval"),
+                            "params":{"threadId":"thread-1","turnId":"t","itemId":"cmd",
+                            "command":"echo sample","cwd":"/tmp","reason":"test"}}),
                         );
                     }
                     "steer" => {}
@@ -96,17 +101,14 @@ fn server() {
             "turn/steer" => {
                 assert_eq!(params["expectedTurnId"], "t");
                 reply(json!({}));
-                finish(params["input"][0]["text"].as_str().unwrap());
+                if scenario != "stop" {
+                    finish(params["input"][0]["text"].as_str().unwrap());
+                }
             }
             "answer" => {
                 assert_eq!(id, "request-9");
-                let expected = if input == "approve" {
-                    "accept"
-                } else {
-                    "decline"
-                };
-                assert_eq!(msg["result"]["decision"], expected);
-                finish(expected);
+                assert_eq!(msg["error"]["code"], -32601);
+                finish("Continued");
             }
             "turn/interrupt" => {
                 assert_eq!(params["turnId"], "t");
@@ -169,6 +171,18 @@ fn run(dir: &Path, scenario: &str, lines: &str, success: bool) -> (String, Strin
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
     stdin.write_all(lines.as_bytes()).unwrap();
+    if scenario == "stop" {
+        // Wait for an active turn before stopping, or the CLI may cancel during setup.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        while !fs::read_to_string(dir.join("requests"))
+            .unwrap()
+            .contains("turn/steer")
+        {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        stdin.write_all(b"/stop\n").unwrap();
+    }
     if scenario == "between-lines" {
         // Wait for the worker to record both the partial reply and failure,
         // while the CLI blocks on stdin. The next dispatch must surface both.
@@ -228,20 +242,21 @@ fn main() {
     assert!(text.contains("echo sample") && requests.contains("thread/start"));
     let (text, requests) = run(dir, "", "steer\n/steer redirected\n", true);
     assert!(text.contains("redirected!") && requests.contains("thread/resume"));
-    for (request, decision, expected) in [
-        ("approve", "allow", "accept!"),
-        ("deny", "deny", "decline!"),
-    ] {
-        let (text, _) = run(dir, "", &format!("{request}\n/wait\n/{decision}\n"), true);
+    for item in ["commandExecution", "fileChange"] {
+        let (text, requests) = run(dir, "", &format!("{item}\n"), true);
         assert!(
-            text.contains(expected) && text.contains("Allow this command"),
+            requests.contains("answer") && text.contains("Continued!"),
             "{text}"
         );
+        assert!(!text.contains("/allow or /deny"), "{text}");
     }
-    let (_, requests) = run(dir, "", "approve\n/wait\n/stop\n", true);
+    let (_, requests) = run(dir, "stop", "steer\n/steer more\n", true);
     assert!(requests.contains("turn/interrupt"));
-    let (text, requests) = run(dir, "", "approve\n", false);
-    assert!(text.contains("approval expired") && requests.contains("turn/interrupt"));
+    for scenario in ["sandboxed", "interactive"] {
+        let (text, requests) = run(dir, scenario, "prompt\n", false);
+        assert!(text.contains("approval policy mismatch"), "{text}");
+        assert!(!requests.contains("turn/start"));
+    }
     let (_, requests) = run(dir, "switched", "prompt\n", false);
     assert!(!requests.contains("thread/"));
     let (_, requests) = run(dir, "expired", "prompt\n", false);
