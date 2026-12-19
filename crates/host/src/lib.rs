@@ -4,6 +4,7 @@ mod worker;
 use char_api::{Failure, Result};
 use char_core::{Runtime, Storage};
 use char_storage_sqlite::Sqlite;
+pub use char_worktree as worktree;
 use serde::Deserialize;
 pub use server::*;
 use std::{
@@ -16,6 +17,7 @@ pub use worker::{Handle, Owner};
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub default_harness: String,
+    pub worktree_root: Option<PathBuf>,
     pub tick_ms: u64,
     pub share: bool,
     pub workspaces: Vec<PathBuf>,
@@ -25,6 +27,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             default_harness: char_codex::ID.into(),
+            worktree_root: None,
             tick_ms: 65,
             share: false,
             workspaces: vec![],
@@ -115,6 +118,15 @@ pub fn open(home: &Path) -> Result<(Runtime<Sqlite>, Config)> {
     }
     let mut runtime = Runtime::new(store);
     runtime.register(char_codex::Codex)?;
+    let root = match config.worktree_root.as_deref() {
+        None => home.join("worktrees"),
+        Some(path) if path.is_absolute() => path.to_owned(),
+        Some(path) if path.starts_with("~") && env::var_os("HOME").is_some() => {
+            PathBuf::from(env::var_os("HOME").unwrap()).join(path.strip_prefix("~").unwrap())
+        }
+        Some(path) => home.join(path),
+    };
+    runtime.register_hook(worktree::Worktree { root })?;
     #[cfg(feature = "scripted")]
     runtime.register(char_scripted::Scripted)?;
     Ok((runtime, config))
@@ -180,7 +192,9 @@ pub fn workspace(
     let selected = if embedded {
         let workspace = client.register(folder)?;
         let id = match catalog.sessions.iter().find(|s| {
-            s.harness == catalog.default_harness && s.workspace.as_ref() == Some(&workspace.path)
+            !s.setup.archived
+                && s.harness == catalog.default_harness
+                && s.project() == Some(workspace.path.as_path())
         }) {
             Some(s) => s.id,
             None => {
@@ -200,8 +214,8 @@ pub fn workspace(
         catalog
             .sessions
             .iter()
-            .find(|s| s.workspace.as_deref() == Some(folder))
-            .or_else(|| catalog.sessions.first())
+            .find(|s| !s.setup.archived && s.project() == Some(folder))
+            .or_else(|| catalog.sessions.iter().find(|s| !s.setup.archived))
             .map(|s| s.id)
     };
     let snapshot = selected.map(|id| client.open(id)).transpose()?;

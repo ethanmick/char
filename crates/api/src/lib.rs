@@ -44,11 +44,39 @@ pub struct Session {
     pub id: SessionId,
     pub title: String,
     pub workspace: Option<std::path::PathBuf>,
+    #[serde(default)]
+    pub setup: Box<Setup>,
     pub preview: Option<String>,
     pub harness: String,
     pub activity: Activity,
     pub revision: i64,
     pub guard: client::Guard,
+}
+
+/// The project stays fixed when a hook changes the agent's working directory.
+impl Session {
+    pub fn project(&self) -> Option<&std::path::Path> {
+        self.setup.origin.as_deref().or(self.workspace.as_deref())
+    }
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Setup {
+    pub options: std::collections::BTreeMap<String, String>,
+    pub started: bool,
+    pub archived: bool,
+    pub origin: Option<std::path::PathBuf>,
+    pub bindings: Vec<Binding>,
+}
+
+/// Opaque plugin state, independent of the harness checkpoint.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Binding {
+    pub plugin: String,
+    pub folder: std::path::PathBuf,
+    pub data: String,
+    pub retained: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +127,9 @@ impl Input {
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum Command {
+    Configure { plugin: String, value: String },
+    Archive,
+    Restore,
     SaveDraft(String),
     Submit(Input),
     Steer(String),
@@ -108,6 +139,8 @@ pub enum Command {
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub enum Change {
+    SetupChanged,
+    CleanupFailed(Failure),
     DraftSaved,
     Duplicate,
     Added(Kind, String),

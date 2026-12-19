@@ -12,6 +12,7 @@ workspace = true
 char-client.workspace = true
 char-rpc.workspace = true
 char-ssh.workspace = true
+char-worktree.workspace = true
 char-api.workspace = true
 char-core.workspace = true
 char-storage-sqlite.workspace = true

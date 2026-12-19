@@ -48,16 +48,23 @@ fn session(row: &Row<'_>) -> rusqlite::Result<Session> {
         "interrupted" => Activity::Interrupted,
         _ => return Err(rusqlite::Error::InvalidQuery),
     };
+    let setup: Box<char_api::Setup> =
+        serde_json::from_str(&row.get::<_, String>(10)?).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(10, rusqlite::types::Type::Text, Box::new(e))
+        })?;
+    let project = row.get::<_, Option<String>>(5)?.map(Into::into);
     Ok(Session {
         id: row.get(0)?,
         harness: row.get(1)?,
         title: row.get(2)?,
         activity,
         revision: row.get(4)?,
-        workspace: row.get::<_, Option<String>>(5)?.map(Into::into),
+        workspace: setup.bindings.last().map(|b| b.folder.clone()).or(project),
+        setup,
         preview: row.get(6)?,
         guard: Guard {
             draft: row.get(7)?,
+            setup: row.get(11)?,
             run: row.get(8)?,
             approval: row.get(9)?,
         },
@@ -119,7 +126,7 @@ impl Sqlite {
             0 => tx
                 .execute_batch(include_str!("../migrations/001.sql"))
                 .map_err(database("sqlite.migrate.001"))?,
-            1..=3 => {}
+            1..=4 => {}
             _ => {
                 return Err(Failure::new(
                     "sqlite.version",
@@ -135,6 +142,10 @@ impl Sqlite {
         if version < 3 {
             tx.execute_batch(include_str!("../migrations/003.sql"))
                 .map_err(database("sqlite.migrate.003"))?;
+        }
+        if version < 4 {
+            tx.execute_batch(include_str!("../migrations/004.sql"))
+                .map_err(database("sqlite.migrate.004"))?;
         }
         tx.execute_batch("
             INSERT INTO items(session,kind,body)
@@ -240,14 +251,32 @@ impl Sqlite {
                 params![id, kind, text],
             )
         };
+        if let Write::Begin(_, setup, _) | Write::Setup(setup, _) = write {
+            let encoded = serde_json::to_string(setup)
+                .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+            tx.execute(
+                "UPDATE sessions SET setup=?2 WHERE id=?1",
+                params![id, encoded],
+            )?;
+        }
         match write {
+            Write::Setup(_, preference) => {
+                tx.execute(
+                    "UPDATE sessions SET setup_version=revision WHERE id=?1",
+                    [id],
+                )?;
+                if let Some((key, value)) = preference {
+                    tx.execute("INSERT OR REPLACE INTO project_options(project,plugin,value)
+                        SELECT workspace, ?2, ?3 FROM sessions WHERE id=?1 AND workspace IS NOT NULL",params![id,key,value])?;
+                }
+            }
             Write::Draft(text) => {
                 tx.execute(
                     "UPDATE sessions SET draft=?2,draft_version=draft_version+1 WHERE id=?1",
                     params![id, text],
                 )?;
             }
-            Write::Begin(input, receipt) => {
+            Write::Begin(input, _, receipt) => {
                 if let Some(r) = receipt {
                     Self::record(&tx, r, id, revision)?;
                 }
@@ -382,9 +411,11 @@ impl Storage for Sqlite {
             })
             .transpose()?;
         let tx = self.db.transaction().map_err(database("sqlite.begin"))?;
-        let s=tx.query_row(
-                "INSERT INTO sessions(harness,title,workspace) VALUES (?1,?2,?3)
-            RETURNING id,harness,title,activity,revision,workspace, NULL,draft_version,run_id,approval_id",
+        let s = tx.query_row(
+                "INSERT INTO sessions(harness,title,workspace,setup)
+            VALUES (?1,?2,?3,json_object('options',json((SELECT json_group_object(plugin,value)
+                FROM project_options WHERE project=?3))))
+            RETURNING id,harness,title,activity,revision,workspace, NULL,draft_version,run_id,approval_id,setup,setup_version",
                 params![harness, title, path],
                 session,
             )
@@ -399,7 +430,7 @@ impl Storage for Sqlite {
         let mut stmt = self
             .db
             .prepare("SELECT id,harness,title,activity,revision,workspace,
-            COALESCE((SELECT substr(body,1,100) FROM items WHERE session=sessions.id AND kind IN ('user','event') ORDER BY id LIMIT 1), CASE WHEN draft!='' THEN 'Draft · ' || substr(draft,1,64) END),draft_version,run_id,approval_id
+            COALESCE((SELECT substr(body,1,100) FROM items WHERE session=sessions.id AND kind IN ('user','event') ORDER BY id LIMIT 1), CASE WHEN draft!='' THEN 'Draft · ' || substr(draft,1,64) END),draft_version,run_id,approval_id,setup,setup_version
             FROM sessions ORDER BY id DESC")
             .map_err(database("sqlite.list"))?;
         stmt.query_map([], session)
@@ -411,7 +442,7 @@ impl Storage for Sqlite {
         self.db
             .query_row(
                 "SELECT id,harness,title,activity,revision,workspace,
-            COALESCE((SELECT substr(body,1,100) FROM items WHERE session=sessions.id AND kind IN ('user','event') ORDER BY id LIMIT 1), CASE WHEN draft!='' THEN 'Draft · ' || substr(draft,1,64) END),draft_version,run_id,approval_id
+            COALESCE((SELECT substr(body,1,100) FROM items WHERE session=sessions.id AND kind IN ('user','event') ORDER BY id LIMIT 1), CASE WHEN draft!='' THEN 'Draft · ' || substr(draft,1,64) END),draft_version,run_id,approval_id,setup,setup_version
             FROM sessions WHERE id=?1",
                 [id],
                 session,
@@ -497,6 +528,32 @@ mod tests {
     }
 
     #[test]
+    fn migration_keeps_existing_conversations_bound_and_drafts_configurable() -> Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.sqlite3");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(include_str!("../migrations/001.sql"))
+            .unwrap();
+        db.execute_batch(include_str!("../migrations/002.sql"))
+            .unwrap();
+        db.execute_batch(
+            "
+            INSERT INTO sessions(harness,title,workspace,draft) VALUES
+              ('h','active','/original',''),('h','draft','/other','unsent');
+            INSERT INTO items(session,kind,body) VALUES(1,'user','hello');
+        ",
+        )
+        .unwrap();
+        drop(db);
+        let store = Sqlite::open(&path)?;
+        assert!(store.session(1)?.setup.started);
+        assert_eq!(store.session(1)?.project(), Some(Path::new("/original")));
+        assert!(!store.session(2)?.setup.started);
+        assert_eq!(store.draft(2)?, "unsent");
+        Ok(())
+    }
+
+    #[test]
     fn refuses_a_future_schema_without_running_recovery() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("future.sqlite3");
@@ -517,7 +574,11 @@ mod tests {
         let mut db = Sqlite::open(&dir.path().join("test.sqlite3"))?;
         let id = db.create_in("harness", "session", None)?.id;
         let input = Input::Message("do something".into());
-        let rev = db.write(id, Activity::Running, Write::Begin(&input, None))?;
+        let rev = db.write(
+            id,
+            Activity::Running,
+            Write::Begin(&input, &Default::default(), None),
+        )?;
         db.db
             .execute_batch(
                 "CREATE TRIGGER fail BEFORE INSERT ON archives

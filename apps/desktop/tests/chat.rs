@@ -319,3 +319,85 @@ fn failed_control_does_not_interrupt_a_save() -> Result<()> {
     c.close();
     Ok(())
 }
+
+#[test]
+fn worktree_configuration_survives_restarts_and_new_chat_uses_the_project() -> Result<()> {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let folder = project.path().canonicalize().unwrap();
+    for args in [
+        &["init", "-b", "main"][..],
+        &["commit", "--allow-empty", "-m", "initial"],
+        &["branch", "feature"],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(&folder)
+                .args([
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.org",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "core.hooksPath=/dev/null"
+                ])
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+    let mut client = Client::open(home.path(), &folder)?;
+    let id = client.chat.selected.unwrap();
+    let base = client
+        .chat
+        .worktree
+        .as_ref()
+        .unwrap()
+        .branches
+        .iter()
+        .find(|(_, name)| name == "feature")
+        .unwrap()
+        .0
+        .clone();
+    client.chat.configure(base.clone());
+    client.until(|c| !c.pending());
+    client.chat.edit("review".into());
+    client.close();
+    let mut client = Client::open(home.path(), &folder)?;
+    assert_eq!(
+        client.chat.current().unwrap().session.setup.options[char_host::worktree::ID],
+        base
+    );
+    assert!(!home.path().join("worktrees").exists());
+    client.chat.send();
+    client.until(|c| !c.pending() && !c.current().unwrap().busy());
+    assert_eq!(client.chat.folder, folder);
+    let cwd = client
+        .chat
+        .current()
+        .unwrap()
+        .session
+        .workspace
+        .clone()
+        .unwrap();
+    assert_ne!(cwd, folder);
+    client.chat.new_chat(client.chat.folder.clone());
+    client.until(|c| c.selected != Some(id));
+    let next = &client.chat.current().unwrap().session;
+    assert_eq!(next.setup.options[char_host::worktree::ID], "HEAD");
+    assert_eq!(next.workspace.as_ref(), Some(&folder));
+    client.chat.select(id);
+    client.until(|c| c.selected == Some(id));
+    client.chat.archive();
+    client.until(|c| !c.pending());
+    assert!(!client.chat.can_send() && !cwd.exists());
+    client.chat.restore();
+    client.until(|c| !c.pending());
+    assert!(cwd.exists());
+    client.close();
+    Ok(())
+}

@@ -98,8 +98,8 @@ impl Owner {
         }
         // A missing checkout must not hide history or prevent startup.
         for session in worker.runtime.sessions()? {
-            if let Some(folder) = session.workspace {
-                worker.remember(folder)?;
+            if let Some(folder) = session.project() {
+                worker.remember(folder.to_owned())?;
             }
         }
         let (tx, rx) = mpsc::sync_channel(128);
@@ -290,7 +290,28 @@ impl Worker {
                 let page = self.page(session.id, None, 50)?;
                 let draft = self.runtime.draft(session.id)?;
                 self.observers.get_mut(&client).unwrap().selected = Some(session.id);
+                let worktree = if !session.setup.started {
+                    session
+                        .project()
+                        .and_then(worktree::branches)
+                        .or_else(|| {
+                            session
+                                .setup
+                                .options
+                                .contains_key(worktree::ID)
+                                .then(Vec::new)
+                        })
+                        .map(|branches| WorktreePicker {
+                            plugin: worktree::ID.into(),
+                            local: worktree::LOCAL.into(),
+                            current: worktree::CURRENT.into(),
+                            branches,
+                        })
+                } else {
+                    None
+                };
                 Reply::Open(Snapshot {
+                    worktree: worktree.map(Box::new),
                     session,
                     page,
                     draft,

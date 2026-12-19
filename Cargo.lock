@@ -234,6 +234,7 @@ dependencies = [
  "char-scripted",
  "char-ssh",
  "char-storage-sqlite",
+ "char-worktree",
  "serde",
  "serde_json",
 ]
@@ -297,6 +298,7 @@ dependencies = [
  "char-api",
  "char-core",
  "rusqlite",
+ "serde_json",
  "tempfile",
 ]
 
@@ -308,6 +310,17 @@ dependencies = [
  "char-chat",
  "rune",
  "rune-kit-core",
+]
+
+[[package]]
+name = "char-worktree"
+version = "0.1.0"
+dependencies = [
+ "char-api",
+ "char-core",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

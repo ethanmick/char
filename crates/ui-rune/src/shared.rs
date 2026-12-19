@@ -40,6 +40,15 @@ symbol!(
     r#"<path d="M5 17a8 8 0 0 1-2-5.5C3 7 7 4 12 4s9 3 9 7.5-4 7.5-9 7.5c-1.2 0-2.4-.2-3.4-.5L4 20z"/>"#
 );
 
+symbol!(
+    BRANCH,
+    r#"<circle cx="6" cy="5" r="2.5"/><circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><path d="M6 8v8M18 8c0 7-12 2-12 8"/>"#
+);
+symbol!(
+    ARCHIVE,
+    r#"<rect x="2.5" y="4" width="19" height="4" rx="1"/><path d="M4 8v11a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1V8m-10 4h4"/>"#
+);
+
 pub struct Theme {
     pub dark: bool,
     pub paper: Color,

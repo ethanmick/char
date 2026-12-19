@@ -8,7 +8,7 @@ use char_client::{
     Client,
     directory::{Directory, Host},
 };
-use char_host::{name, report};
+use char_host::{name, report, worktree};
 
 use std::{
     env,
@@ -22,6 +22,10 @@ const HELP: &str = "Enter sends or steers. Ctrl+C stops.\nCtrl+K opens commands 
 Use /list to find an existing conversation.
 
 /new [title]      Create a session in this folder
+/worktree [base]  Isolate this new chat at HEAD or a branch
+/local            Use this folder for this new chat
+/archive          Archive the current session
+/restore          Restore the current archived session
 /list             List sessions and their status
 /switch ID        Open another session
 /history          Read the conversation
@@ -60,6 +64,22 @@ fn label(kind: Kind, harness: &str) -> &'static str {
         Kind::Decision => "Decision",
         Kind::Event => "Event",
         Kind::Status => "Char",
+    }
+}
+
+fn workspace_label(s: &Session) -> String {
+    if s.setup.archived {
+        if s.setup.bindings.iter().any(|b| b.retained) {
+            return "Archived · worktree kept on disk".into();
+        }
+        return "Archived".into();
+    }
+    if let Some(b) = s.setup.bindings.iter().find(|b| b.plugin == worktree::ID) {
+        return format!("Worktree · {}", b.folder.display());
+    }
+    match s.setup.options.get(worktree::ID) {
+        Some(base) if base != worktree::LOCAL => format!("New worktree from {base}"),
+        _ => "Local".into(),
     }
 }
 
@@ -103,7 +123,9 @@ impl Panel {
                             s.id,
                             name(&s.harness),
                             s.title,
-                            if app.available(&s) {
+                            if s.setup.archived {
+                                "Archived"
+                            } else if app.available(&s) {
                                 status(s.activity)
                             } else {
                                 "History only"
@@ -218,7 +240,7 @@ impl App {
                             catalog
                                 .workspaces
                                 .iter()
-                                .find(|w| Some(&w.path) == s.workspace.as_ref())
+                                .find(|w| Some(w.path.as_path()) == s.project())
                         })
                 })
                 .or_else(|| {
@@ -241,14 +263,15 @@ impl App {
                 .sessions
                 .iter()
                 .find(|s| {
-                    s.harness == catalog.default_harness
-                        && s.workspace.as_ref() == Some(&workspace.path)
+                    !s.setup.archived
+                        && s.harness == catalog.default_harness
+                        && s.project() == Some(workspace.path.as_path())
                 })
                 .map(|s| s.id)
         });
         let snapshot = if let Some(id) = current {
             let snap = client.open(id)?;
-            if opts.workspace.is_some() && snap.session.workspace.as_ref() != Some(&workspace.path)
+            if opts.workspace.is_some() && snap.session.project() != Some(workspace.path.as_path())
             {
                 return Err(Failure::new(
                     "cli.workspace.mismatch",
@@ -260,7 +283,9 @@ impl App {
         } else {
             // An empty attached host stays empty until the first explicit edit or creation.
             Snapshot {
+                worktree: None,
                 session: Session {
+                    setup: Default::default(),
                     id: 0,
                     title: "New session".into(),
                     activity: Activity::Idle,
@@ -309,7 +334,7 @@ impl App {
                 .catalog
                 .workspaces
                 .iter()
-                .find(|w| Some(&w.path) == snapshot.session.workspace.as_ref())
+                .find(|w| Some(w.path.as_path()) == snapshot.session.project())
         {
             self.workspace = w.clone();
         }
@@ -420,7 +445,10 @@ impl App {
     }
     fn dispatch(&mut self, command: Command) -> Result<Action> {
         if self.id == 0 {
-            if !matches!(command, Command::Submit(_) | Command::SaveDraft(_)) {
+            if !matches!(
+                command,
+                Command::Submit(_) | Command::SaveDraft(_) | Command::Configure { .. }
+            ) {
                 return Err(Failure::new(
                     "cli.empty",
                     "Open an existing session first.",
@@ -434,7 +462,7 @@ impl App {
         }
         if matches!(command, Command::Submit(_))
             && self.owner.is_some()
-            && self.current()?.workspace.as_ref() != Some(&self.workspace.path)
+            && self.current()?.project() != Some(self.workspace.path.as_path())
         {
             return Err(Failure::new(
                 "cli.workspace",
@@ -462,6 +490,9 @@ impl App {
             {
                 self.drained.push(observed);
             }
+        }
+        if let Change::CleanupFailed(error) = update.change {
+            return Err(error);
         }
         Ok(Action::Changed(update))
     }
@@ -492,6 +523,37 @@ impl App {
                 self.create(None, if arg.is_empty() { "New session" } else { arg })?;
                 return Ok(Action::Opened);
             }
+            "/worktree" | "/local" => {
+                let value = match (name, arg) {
+                    ("/local", "") => worktree::LOCAL.into(),
+                    ("/local", _) => {
+                        return Err(Failure::new(
+                            "cli.local",
+                            "Use /local without a branch.",
+                            "unexpected argument",
+                        ));
+                    }
+                    (_, "" | "HEAD") => worktree::CURRENT.into(),
+                    (_, branch) if branch.starts_with("refs/") => branch.into(),
+                    (_, branch) => self
+                        .snapshot
+                        .worktree
+                        .as_ref()
+                        .map(|p| p.branches.clone())
+                        .and_then(|refs| {
+                            refs.into_iter()
+                                .find(|(_, short)| short == branch)
+                                .map(|(r, _)| r)
+                        })
+                        .unwrap_or_else(|| format!("refs/heads/{branch}")),
+                };
+                Command::Configure {
+                    plugin: worktree::ID.into(),
+                    value,
+                }
+            }
+            "/archive" => Command::Archive,
+            "/restore" => Command::Restore,
             "/switch" => {
                 let id = arg.parse().map_err(|_| {
                     Failure::new(
@@ -630,6 +692,7 @@ impl App {
                 Ok(Action::Show(panel)) => println!("{}", panel.render(self)?),
                 Ok(Action::Changed(update)) => match update.change {
                     Change::Duplicate => println!("Event already recorded."),
+                    Change::SetupChanged => println!("{}", workspace_label(&self.current()?)),
                     Change::DraftSaved => println!("Draft saved."),
                     Change::Added(kind, text) => {
                         println!("{}  {text}", label(kind, &self.current()?.harness))

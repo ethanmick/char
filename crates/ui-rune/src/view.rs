@@ -4,7 +4,7 @@ use char_api::Activity;
 use rune::{
     Color, Cursor, Cx, El, ScrollSpec, TextStyle, auto_grow, col, el, icon, row, text_input,
 };
-use rune_kit_core::glyphs as g;
+use rune_kit_core::{Kit, glyphs as g};
 impl Conversation for Window {
     fn chat(&mut self) -> &mut Chat {
         &mut self.chat
@@ -149,12 +149,9 @@ fn sidebar(w: &Window, t: &Theme, width: f32) -> El {
             continue;
         }
         let before = count;
-        for chat in w
-            .chat
-            .threads
-            .iter()
-            .filter(|thread| thread.id.runtime == runtime)
-        {
+        for chat in w.chat.threads.iter().filter(|thread| {
+            thread.id.runtime == runtime && thread.session.setup.archived == w.archived
+        }) {
             let id = chat.id;
             let mut title = chat.title();
             if title == "New chat" && chat.session.preview.is_none() {
@@ -234,6 +231,34 @@ fn sidebar(w: &Window, t: &Theme, width: f32) -> El {
     if w.choosing && w.chat.browsing.is_some() {
         list = folder_list::<Window>(&w.chat, t);
     }
+    let mut heading = row()
+        .pt(10.)
+        .px(10.)
+        .center_y()
+        .child(label(
+            if w.archived { "Archived" } else { "Chats" },
+            12.,
+            560.,
+            t.muted,
+        ))
+        .child(spacer());
+    if w.archived || w.chat.threads.iter().any(|c| c.session.setup.archived) {
+        let name = if w.archived {
+            "Show chats"
+        } else {
+            "Show archived chats"
+        };
+        heading = heading.child(
+            t.icon_button(
+                "archive-filter",
+                name,
+                if w.archived { &BUBBLE } else { &ARCHIVE },
+            )
+            .on_press(|w: &mut Window| w.archived = !w.archived),
+        );
+    } else {
+        heading = heading.h(42.);
+    }
     col()
         .key("sidebar")
         .h_full()
@@ -280,15 +305,16 @@ fn sidebar(w: &Window, t: &Theme, width: f32) -> El {
         } else {
             find
         })
-        .child(if w.chat.multi() {
-            el().h(3.)
-        } else {
-            row()
-                .pt(19.)
-                .pb(6.)
-                .px(10.)
-                .child(label("Chats", 12., 560., t.muted))
-        })
+        .child(
+            if w.chat.multi()
+                && (w.choosing
+                    || (!w.archived && !w.chat.threads.iter().any(|t| t.session.setup.archived)))
+            {
+                el().h(3.)
+            } else {
+                heading
+            },
+        )
         .child(list)
         .child(
             row()
@@ -344,6 +370,43 @@ fn composer(w: &Window, t: &Theme, width: f32) -> El {
             14., 480., t.muted,
         ).wrap_anywhere().selectable(true));
     }
+    if let Some(progress) = w.chat.progress() {
+        return row()
+            .center()
+            .h(56.)
+            .gap(8.)
+            .fill(t.rail)
+            .radius(14.)
+            .child(
+                rune_kit_core::Spinner::new()
+                    .size(15.)
+                    .color(t.accent)
+                    .build(&Kit::neutral(t.dark)),
+            )
+            .child(label(progress, 14., 480., t.ink));
+    }
+    if thread.session.setup.archived {
+        let note = if thread.session.setup.bindings.iter().any(|b| b.retained) {
+            "Archived · Worktree kept on disk"
+        } else {
+            "Chat archived"
+        };
+        return row()
+            .center_y()
+            .gap(12.)
+            .padding(12.)
+            .fill(t.rail)
+            .radius(14.)
+            .child(icon(&ARCHIVE, 17.).color(t.muted))
+            .child(label(note, 14., 480., t.ink).grow(1.).min_w(0.))
+            .child(
+                t.button("restore", "Restore chat")
+                    .px(12.)
+                    .fill(t.ink)
+                    .child(label("Restore chat", 13., 540., t.paper))
+                    .on_press(|w: &mut Window| w.chat.restore()),
+            );
+    }
     if !thread.available {
         return row().center().child(label(
             "This chat is read-only. Start a new chat to continue.",
@@ -390,8 +453,17 @@ fn composer(w: &Window, t: &Theme, width: f32) -> El {
                 ),
         )
         .child(el().h(14.).w(1.).fill(t.line))
-        .child(folder(w, t, width * 0.47))
-        .child(spacer());
+        .child(folder(
+            w,
+            t,
+            if w.chat.worktree.is_some() || thread.session.setup.origin.is_some() {
+                width * 0.23
+            } else {
+                width * 0.47
+            },
+        ));
+    controls = workspace_controls(w, t, width, controls).child(spacer());
+
     if busy {
         controls = controls.child(
             t.button("stop", "Stop reply")
@@ -441,6 +513,118 @@ fn composer(w: &Window, t: &Theme, width: f32) -> El {
             auto_grow(input, 2, 6).on_press(|_: &mut Window, tx: &mut Tx| tx.focus("input", false)),
         ))
         .child(controls)
+}
+
+fn workspace_controls(w: &Window, t: &Theme, width: f32, mut row: El) -> El {
+    let session = &w.chat.current().unwrap().session;
+    if session.setup.started {
+        if session.setup.origin.is_some()
+            && let Some(path) = &session.workspace
+        {
+            let path = path.display().to_string();
+            let name = if w.copied_path {
+                "Path copied"
+            } else {
+                "Worktree"
+            };
+            row = row.child(
+                t.button("worktree-path", "Copy worktree path")
+                    .px(6.)
+                    .help(format!("{path} · Copy path"))
+                    .child(icon(&BRANCH, 16.).color(t.muted))
+                    .child(label(name, 13., 480., t.ink))
+                    .on_press(move |w: &mut Window, tx: &mut Tx| {
+                        tx.copy(path.clone());
+                        w.copied_path = true;
+                    }),
+            );
+        }
+        return row;
+    }
+    let Some(picker) = &w.chat.worktree else {
+        return row;
+    };
+    let choice = session
+        .setup
+        .options
+        .get(&picker.plugin)
+        .map(String::as_str)
+        .unwrap_or(&picker.local);
+    let isolated = choice != picker.local;
+    let mode = if isolated { "Worktree" } else { "Local" };
+    let options = [
+        (picker.local.as_str(), "Local · Use this folder"),
+        (picker.current.as_str(), "Worktree · Start from a commit"),
+    ];
+    let selected_mode = if isolated {
+        picker.current.clone()
+    } else {
+        picker.local.clone()
+    };
+    let menu = rune::PopupMenu::picker(options, &selected_mode);
+    row = row.child(
+        t.button("mode", format!("Workspace: {mode}"))
+            .px(6.)
+            .gap(6.)
+            .help("Work locally or start in a separate Git worktree")
+            .child(label(mode, 13., 480., t.ink))
+            .child(icon(&g::CHEVRON_DOWN, 14.).color(t.muted))
+            .on_press(move |_: &mut Window, tx: &mut Tx| {
+                let selected_mode = selected_mode.clone();
+                tx.popup_menu(menu.clone(), "mode", move |w: &mut Window, picked, tx| {
+                    tx.focus("input", false);
+                    if let Some(id) = picked
+                        && id != selected_mode
+                    {
+                        w.chat.configure(id.to_owned());
+                    }
+                })
+            }),
+    );
+    if isolated && !picker.branches.is_empty() {
+        let base = picker
+            .branches
+            .iter()
+            .find(|(id, _)| id == choice)
+            .map(|(_, name)| name.as_str())
+            .unwrap_or("Choose branch");
+        let menu = rune::PopupMenu::picker(
+            picker.branches.iter().map(|(id, label)| {
+                let name = if id == &picker.current {
+                    "HEAD · Current checkout when you send".to_owned()
+                } else {
+                    label.clone()
+                };
+                (id.clone(), name)
+            }),
+            choice,
+        );
+        let help = if choice == picker.current {
+            "HEAD · Uses the current commit when you send. Uncommitted changes stay here."
+                .to_owned()
+        } else {
+            format!("Start from {base} · Committed files only")
+        };
+        row = row.child(
+            t.button("base", format!("Base branch: {help}"))
+                .px(6.)
+                .gap(6.)
+                .max_w((width * 0.77 - 280.).clamp(96., 230.))
+                .help(help)
+                .child(icon(&BRANCH, 16.).color(t.muted))
+                .child(label(base, 13., 480., t.ink).shrink().truncate())
+                .child(icon(&g::CHEVRON_DOWN, 14.).color(t.muted))
+                .on_press(move |_: &mut Window, tx: &mut Tx| {
+                    tx.popup_menu(menu.clone(), "base", |w: &mut Window, picked, tx| {
+                        tx.focus("input", false);
+                        if let Some(id) = picked {
+                            w.chat.configure(id.to_owned());
+                        }
+                    })
+                }),
+        );
+    }
+    row
 }
 
 fn folder(w: &Window, t: &Theme, width: f32) -> El {
@@ -539,6 +723,17 @@ pub fn render(w: &Window, cx: &mut Cx<Window>) -> El {
     } else {
         bar = bar.child(spacer());
     }
+    if let Some(c) = w.chat.current()
+        && w.chat.online()
+        && !c.busy()
+        && !c.session.setup.archived
+        && !w.chat.items.is_empty()
+    {
+        bar = bar.child(
+            t.icon_button("archive", "Archive chat", &ARCHIVE)
+                .on_press(|w: &mut Window| w.chat.archive()),
+        );
+    }
     if side == 0. && (w.chat.multi() || w.chat.online()) {
         bar = bar.child(
             t.icon_button("new-compact", "New chat  ⌘N", &PEN)
@@ -550,7 +745,7 @@ pub fn render(w: &Window, cx: &mut Cx<Window>) -> El {
     let welcome = w.chat.items.is_empty();
     if welcome {
         content = content.child(spacer());
-        if height > 520. || w.chat.error().is_none() {
+        if (height > 520. || w.chat.error().is_none()) && w.chat.progress().is_none() {
             content = content.child(
                 col()
                     .center()

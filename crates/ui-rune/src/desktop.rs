@@ -19,6 +19,8 @@ struct Window {
     hidden: bool,
     drawer: bool,
     choosing: bool,
+    archived: bool,
+    copied_path: bool,
     details: bool,
     copied: Option<i64>,
     worker: Option<thread::JoinHandle<()>>,
@@ -61,8 +63,18 @@ impl Window {
             None
         };
         let sent = matches!(&event,Event::Changed(runtime,session,Some(Change::Added(Kind::User|Kind::Steering,_)),_) if self.chat.selected.is_some_and(|id|id.runtime==*runtime&&id.session==session.id));
+        let configured = matches!(&event, Event::Changed(runtime,session,Some(Change::SetupChanged|Change::CleanupFailed(_)),_) if self.chat.selected.is_some_and(|id|id.runtime==*runtime&&id.session==session.id));
+        let was_working = self.chat.progress().is_some();
         self.chat.apply(event);
         let opened = opening.is_some() && opening == self.chat.selected;
+        if opened || configured {
+            self.copied_path = false;
+            self.archived = self
+                .chat
+                .current()
+                .is_some_and(|t| t.session.setup.archived);
+            self.details = false;
+        }
         if opened || self.input.text.as_str() != self.chat.draft {
             self.input = TextEdit::new(self.chat.draft.clone());
         }
@@ -75,8 +87,19 @@ impl Window {
             self.search = TextEdit::new("");
             tx.instant();
         }
-        if opened || sent {
-            tx.focus("input", false);
+        if opened || sent || configured || (was_working && self.chat.progress().is_none()) {
+            tx.focus(
+                if self
+                    .chat
+                    .current()
+                    .is_some_and(|t| t.session.setup.archived)
+                {
+                    "restore"
+                } else {
+                    "input"
+                },
+                false,
+            );
             tx.scroll_to_bottom("timeline");
         }
     }

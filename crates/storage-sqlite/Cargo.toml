@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+serde_json.workspace = true
 char-api.workspace = true
 char-core.workspace = true
 rusqlite = { version = "0.44", features = ["bundled"] }

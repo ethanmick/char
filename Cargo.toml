@@ -1,5 +1,5 @@
 [workspace]
-members = ["apps/*", "crates/*", "plugins/harnesses/*", "plugins/connectors/*", "plugins/workspaces/*"]
+members = ["apps/*", "crates/*", "plugins/harnesses/*", "plugins/connectors/*", "plugins/workspaces/*","plugins/session/*"]
 default-members = ["apps/cli"]
 resolver = "3"
 
@@ -13,6 +13,7 @@ publish = false
 char-ssh = { path = "plugins/connectors/ssh" }
 char-rpc = { path = "crates/rpc" }
 char-client = { path = "crates/client" }
+char-worktree = { path = "plugins/session/worktree" }
 char-api = { path = "crates/api" }
 char-core = { path = "crates/core" }
 char-storage-sqlite = { path = "crates/storage-sqlite" }

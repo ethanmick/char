@@ -84,6 +84,7 @@ struct Edit {
 // release edits made after Send. Other clients publish to this stream too.
 #[derive(Default)]
 struct Pending {
+    progress: Option<&'static str>,
     revision: Option<i64>,
     sent: Option<String>,
     next: Option<String>,
@@ -95,6 +96,7 @@ pub struct Chat {
     pub hosts: Vec<Host>,
     pub browsing: Option<(RuntimeId, Folders)>,
     browse_request: Option<(RuntimeId, Uuid)>,
+    pub worktree: Option<WorktreePicker>,
     pub threads: Vec<Thread>,
     pub selected: Option<SessionRef>,
     pub items: Vec<Item>,
@@ -281,9 +283,11 @@ impl Chat {
         self.ready()
             && !self.conflict()
             && !self.draft.trim().is_empty()
-            && self
-                .current()
-                .is_some_and(|t| t.available && t.session.activity != Activity::AwaitingApproval)
+            && self.current().is_some_and(|t| {
+                !t.session.setup.archived
+                    && t.available
+                    && t.session.activity != Activity::AwaitingApproval
+            })
     }
     fn post(&mut self, runtime: RuntimeId, action: Action) -> bool {
         let Some(routes) = &self.routes else {
@@ -401,6 +405,14 @@ impl Chat {
         } else {
             Command::Submit(Input::Message(self.draft.clone()))
         };
+        let starting = !t.session.setup.started
+            && self.worktree.as_ref().is_some_and(|picker| {
+                t.session
+                    .setup
+                    .options
+                    .get(&picker.plugin)
+                    .is_some_and(|v| v != &picker.local)
+            });
         self.errors.remove(&id);
         if let Some(edit) = self.edits.get_mut(&id) {
             edit.queued = Some((guard, cmd));
@@ -411,10 +423,29 @@ impl Chat {
         self.pending.insert(
             id,
             Pending {
+                progress: starting.then_some("Creating worktree…"),
                 sent: Some(std::mem::take(&mut self.draft)),
                 ..Default::default()
             },
         );
+    }
+    pub fn progress(&self) -> Option<&'static str> {
+        self.pending.get(&self.selected?)?.progress
+    }
+    pub fn configure(&mut self, value: String) {
+        if let Some(picker) = &self.worktree {
+            let plugin = picker.plugin.clone();
+            self.dismiss();
+            self.control(Command::Configure { plugin, value });
+        }
+    }
+    pub fn archive(&mut self) {
+        self.dismiss();
+        self.control(Command::Archive)
+    }
+    pub fn restore(&mut self) {
+        self.dismiss();
+        self.control(Command::Restore)
     }
     pub fn stop(&mut self) {
         self.control(Command::Stop)
@@ -427,9 +458,20 @@ impl Chat {
             && let Some(t) = self.current()
         {
             let id = t.id;
+            let progress = match cmd {
+                Command::Archive => Some("Archiving chat…"),
+                Command::Restore => Some("Restoring chat…"),
+                _ => None,
+            };
             if self.post(id.runtime, Action::Run(id, t.session.guard, cmd)) {
                 self.focus = None;
-                self.pending.insert(id, Pending::default());
+                self.pending.insert(
+                    id,
+                    Pending {
+                        progress,
+                        ..Default::default()
+                    },
+                );
             }
         }
     }
@@ -596,7 +638,8 @@ impl Chat {
                 self.focus = None;
                 self.selected = Some(id);
                 self.unread.remove(&id);
-                self.folder = s.session.workspace.clone().unwrap_or_default();
+                self.worktree = s.worktree.map(|p| *p);
+                self.folder = s.session.project().map(PathBuf::from).unwrap_or_default();
                 self.draft_version = s.session.guard.draft;
                 self.draft = self
                     .conflicts
@@ -686,7 +729,7 @@ impl Chat {
                     }
                     if let Some(c) = change {
                         char_client::append(&mut self.items, &c);
-                        if let Change::Failed(error) = c {
+                        if let Change::Failed(error) | Change::CleanupFailed(error) = c {
                             self.errors.insert(id, error);
                         }
                     }

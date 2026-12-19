@@ -34,6 +34,8 @@ pub struct Guard {
     pub run: Option<i64>,
     pub approval: Option<i64>,
     pub draft: i64,
+    #[serde(default)]
+    pub setup: i64,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Catalog {
@@ -54,6 +56,16 @@ pub struct Snapshot {
     pub session: Session,
     pub page: Page,
     pub draft: String,
+    #[serde(default)]
+    pub worktree: Option<Box<WorktreePicker>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorktreePicker {
+    pub plugin: String,
+    pub local: String,
+    pub current: String,
+    pub branches: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

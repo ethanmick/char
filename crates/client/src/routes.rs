@@ -299,16 +299,17 @@ fn handle(client: &Client, action: &Action, events: &Events) -> Result<Option<Ev
                 .find(|w| w.id == *workspace)
                 .ok_or_else(crate::unexpected)?
                 .path;
-            for s in &catalog.sessions {
-                if s.workspace.as_ref() == Some(folder)
-                    && s.preview.is_none()
-                    && s.activity == Activity::Idle
+            if let Some(s) = catalog.sessions.iter().find(|s| {
+                !s.setup.archived
+                    && s.project() == Some(folder.as_path())
                     && s.harness == catalog.default_harness
-                    && s.revision == 0
-                {
-                    let id = client.target(s.id);
-                    return Ok(Some(Event::Open(id, client.open(s.id)?)));
-                }
+            }) && !s.setup.started
+                && s.preview.is_none()
+                && s.activity == Activity::Idle
+                && s.revision == 0
+            {
+                let id = client.target(s.id);
+                return Ok(Some(Event::Open(id, client.open(s.id)?)));
             }
             let id = client.create(
                 *workspace,

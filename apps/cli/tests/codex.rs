@@ -25,7 +25,7 @@ fn server() {
             fs::OpenOptions::new()
                 .append(true)
                 .create(true)
-                .open("requests")
+                .open(env::var_os("TEST_REQUESTS").unwrap())
                 .unwrap(),
             "{method}"
         )
@@ -49,6 +49,12 @@ fn server() {
                 reply(json!({"account":auth,"requiresOpenaiAuth":true,"userId":user}));
             }
             "thread/start" | "thread/resume" => {
+                if scenario == "worktree" {
+                    let cwd = env::current_dir().unwrap();
+                    assert!(cwd.join(".git").is_file());
+                    assert_eq!(params["cwd"], json!(cwd));
+                    assert_eq!(fs::read_to_string("tracked").unwrap(), "isolated");
+                }
                 if method == "thread/resume" {
                     assert_eq!(params["threadId"], "thread-1");
                     if scenario == "expired" {
@@ -141,7 +147,17 @@ fn run(dir: &Path, scenario: &str, lines: &str, success: bool) -> (String, Strin
     fs::write(dir.join("requests"), "").unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_char"))
         .current_dir(dir)
-        .env("PATH", dir)
+        .env("TEST_REQUESTS", dir.join("requests"))
+        .env(
+            "PATH",
+            if scenario == "worktree" {
+                let path = env::var_os("PATH").unwrap();
+                env::join_paths(std::iter::once(dir.to_owned()).chain(env::split_paths(&path)))
+                    .unwrap()
+            } else {
+                dir.as_os_str().to_owned()
+            },
+        )
         .env("CHAR_HOME", dir.join("profile"))
         .env("OPENAI_API_KEY", "not-a-key")
         .env("SCENARIO", scenario)
@@ -239,5 +255,42 @@ fn main() {
         text.contains("disconnected") && text.contains("Draft saved."),
         "{text}"
     );
+    fs::write(dir.join("tracked"), "isolated").unwrap();
+    for args in [
+        &["init", "-b", "main"][..],
+        &["add", "tracked"],
+        &["commit", "-m", "initial"],
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(dir)
+                .args([
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.org",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "core.hooksPath=/dev/null"
+                ])
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+    fs::write(dir.join("tracked"), "draft").unwrap();
+    let (_, requests) = run(
+        dir,
+        "worktree",
+        "/new Parallel\n/worktree main\nhello\n/wait\n/archive\n",
+        true,
+    );
+    assert!(requests.contains("thread/start"));
+    let (_, requests) = run(dir, "worktree", "/switch 2\n/restore\nhello\n", true);
+    assert!(requests.contains("thread/resume"));
+    assert_eq!(fs::read_to_string(dir.join("tracked")).unwrap(), "draft");
     println!("Codex CLI integration passed with simulated App Server");
 }

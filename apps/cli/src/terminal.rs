@@ -87,7 +87,11 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 
 impl View {
     fn load(app: &App) -> Result<Self> {
-        let draft = app.snapshot.draft.clone();
+        let draft = if app.current()?.setup.archived {
+            String::new()
+        } else {
+            app.snapshot.draft.clone()
+        };
         Ok(Self {
             cursor: draft.len(),
             draft,
@@ -146,7 +150,7 @@ impl View {
             } else {
                 "History only"
             },
-            session.title
+            format_args!("{}  ·  {}", workspace_label(&session), session.title)
         );
         if app.owner.is_none()
             && let Some(path) = session.workspace.as_deref()
@@ -174,14 +178,25 @@ impl View {
             if session.workspace.is_none() {
                 lines.extend(wrap(&char_host::unbound(session.id).message, width));
             } else if lines.is_empty() {
-                if !app.available(&session) {
+                if session.setup.archived {
+                    lines.extend(wrap("Use /restore to continue this chat.", width));
+                } else if !app.available(&session) {
                     lines.extend(wrap(
                         "This harness is unavailable. Use /new to start a conversation.",
                         width,
                     ));
                 } else if name(&session.harness) == "Codex" {
-                    let cwd = &app.workspace.path;
-                    lines.extend(wrap(&format!("Working in {}\n\nSend a message to use your ChatGPT sign-in. Codex can edit this workspace.",cwd.display()),width));
+                    let cwd = session.project().unwrap_or_else(|| Path::new("."));
+                    if session
+                        .setup
+                        .options
+                        .get(worktree::ID)
+                        .is_some_and(|v| v != worktree::LOCAL)
+                    {
+                        lines.extend(wrap("Sending creates a separate Git worktree from committed files. Use /local to work here.",width));
+                    } else {
+                        lines.extend(wrap(&format!("Working in {}\n\nSend a message to use your ChatGPT sign-in. Codex can edit this workspace.",cwd.display()),width));
+                    }
                 } else {
                     lines.extend(wrap("Scripted chat · offline\n\nType a message or try an example.\n  slow        Steer or stop a reply\n  permission  Review a request",width));
                 }
@@ -201,6 +216,8 @@ impl View {
             "Enter run  Esc back"
         } else if session.workspace.is_none() {
             "Ctrl+K commands   Ctrl+D quit"
+        } else if session.setup.archived {
+            "/restore   /list   /history"
         } else if !app.available(&session) {
             "/new   /list   /history"
         } else if self.unsaved {
@@ -343,6 +360,7 @@ impl View {
             _ if self.command.is_none() && app.snapshot.session.workspace.is_none() => {
                 return Err(char_host::unbound(app.id));
             }
+            _ if self.command.is_none() && app.current()?.setup.archived => {}
             _ => {
                 self.notice = None;
                 self.scroll = 0;

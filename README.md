@@ -48,7 +48,7 @@ Start the CLI from the repository root with `make cli`.
 An installed `char` or `cargo run --release` uses the same defaults.
 
 Char opens the newest session for this folder and your default harness or creates one. Sending
-a message starts Codex in the current folder. It can edit workspace files and
+a message starts Codex in the session’s working directory. It can edit workspace files and
 run commands. Char requests workspace-write access and routes on-request
 approvals to you. It checks ChatGPT authentication before each submission
 and leaves authentication to Codex. There is no API-key fallback.
@@ -190,6 +190,50 @@ approval waits on the owning runtime even with no clients attached.
 
 See [ADR 0003](docs/adr/0003-session-hosts/README.md) and the
 [application contract](docs/adr/0003-session-hosts/design.md#implemented-client-surface).
+
+## Parallel chats with Git worktrees
+
+In a new chat in a Git project, choose **Local** to work in the open folder
+or **Worktree** for an isolated checkout. Char remembers the last mode per
+project folder, starting with Local. Each new worktree defaults to **HEAD**,
+the current commit when you send. Select a branch to follow that branch’s tip
+instead. The picker lists local branches and locally known remote branches.
+Char does not fetch or copy uncommitted files.
+
+In the terminal, start a chat with `/new`, then use `/worktree`,
+`/worktree main`, `/worktree origin/main`, or `/local` before sending.
+The first message creates a detached checkout. Several chats can use the same
+base. Click **Worktree** in an active chat to copy its path. Use a branch
+if you want to publish commits.
+
+Char creates a fresh child in `~/.char/worktrees` or the profile’s
+`worktrees` directory. To change the parent, set `worktree_root` in
+the profile’s `config.json` and restart Char.
+
+```json
+{"worktree_root":"~/Developer/Worktrees"}
+```
+
+Absolute paths and paths relative to the profile also work. The parent can
+contain other files. Git needs write access to its repository metadata too.
+
+### Archive and restore
+
+Use **Archive chat** in the title bar after a reply finishes. Click **Restore
+chat** to undo. Later, use **Show archived chats** beside Chats to find it.
+In the terminal, use `/archive`, then `/list`, `/switch ID` and `/restore`.
+
+- History and drafts stay in Char. Archiving a Local chat leaves the folder alone.
+- For a clean managed checkout, Char pins its commit under `refs/char/archives/`
+  in the original repository and removes the checkout. Restore uses that exact
+  commit at the original path in detached mode, even if a branch moved.
+- Char keeps checkouts with edits, untracked or ignored files (including
+  build output), a Git lock, or another chat using the directory. It never
+  automatically commits, stashes or force-removes work.
+- Keep the original repository, profile and Codex thread. Local Git references
+  are not a backup. Restore cannot recover a retained folder you deleted.
+
+See [session hooks](docs/session-hooks.md) for the plugin contract.
 
 ## Storage
 

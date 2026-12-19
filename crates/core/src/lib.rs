@@ -1,9 +1,11 @@
 //! The host drives this single-writer runtime from a worker or its CLI event loop.
 use char_api::client::{Guard, OperationId};
+mod lifecycle;
 use char_api::{
     Activity, Capabilities, Change, Command, Failure, Input, Item, Kind, Result, Session,
-    SessionId, Update,
+    SessionId, Setup, Update,
 };
+pub use lifecycle::SessionHook;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
@@ -34,7 +36,8 @@ pub struct Archive {
 
 pub enum Write<'a> {
     Draft(&'a str),
-    Begin(&'a Input, Option<&'a Receipt>),
+    Setup(&'a Setup, Option<(&'a str, &'a str)>),
+    Begin(&'a Input, &'a Setup, Option<&'a Receipt>),
     Record(Kind, &'a str),
     Delta(&'a str),
     Checkpoint(&'a Archive),
@@ -109,6 +112,7 @@ pub trait Run: Send {
 
 pub struct Runtime<S> {
     store: S,
+    hooks: Vec<Box<dyn SessionHook>>,
     harnesses: BTreeMap<&'static str, Box<dyn Harness>>,
     runs: BTreeMap<SessionId, Box<dyn Run>>,
 }
@@ -136,6 +140,7 @@ impl<S: Storage> Runtime<S> {
     pub fn new(store: S) -> Self {
         Self {
             store,
+            hooks: vec![],
             harnesses: BTreeMap::new(),
             runs: BTreeMap::new(),
         }
@@ -257,6 +262,18 @@ impl<S: Storage> Runtime<S> {
         };
         let guard = self.session(id)?.guard;
         match &command {
+            Command::Configure { .. }
+            | Command::Archive
+            | Command::Restore
+            | Command::Submit(_)
+                if guard.setup != expected.setup =>
+            {
+                return Err(Failure::new(
+                    "session.setup.changed",
+                    "The workspace changed on another device. Reopen the chat before continuing.",
+                    "setup revision mismatch",
+                ));
+            }
             Command::Stop | Command::Steer(_) | Command::Decide(_)
                 if expected.run.is_none() || guard.run != expected.run =>
             {
@@ -290,9 +307,23 @@ impl<S: Storage> Runtime<S> {
         command: Command,
         receipt: Option<&Receipt>,
     ) -> Result<Update> {
-        let session = self.session(id)?;
+        let mut session = self.session(id)?;
+        if session.setup.archived && !matches!(command, Command::Archive | Command::Restore) {
+            return Err(Failure::new(
+                "session.archived",
+                "Restore this chat before continuing.",
+                "command on archived session",
+            ));
+        }
         let state = session.activity;
         let (revision, change) = match command {
+            Command::Configure { plugin, value } => (
+                self.configure(&mut session, plugin, value)?,
+                Change::SetupChanged,
+            ),
+            Command::Archive | Command::Restore => {
+                self.set_archived(&mut session, matches!(command, Command::Archive))?
+            }
             Command::SaveDraft(text) => (
                 self.store.write(id, state, Write::Draft(&text))?,
                 Change::DraftSaved,
@@ -326,11 +357,7 @@ impl<S: Storage> Runtime<S> {
                 if archive.is_some() && !harness.capabilities().resume {
                     return Err(invalid("resume unsupported"));
                 }
-                let run = harness.prepare(&session, &input, archive)?;
-                let revision =
-                    self.store
-                        .write(id, Activity::Running, Write::Begin(&input, receipt))?;
-                self.runs.insert(id, run);
+                let revision = self.begin(session, &input, archive, receipt)?;
                 (revision, Change::Added(kind, input.text().to_owned()))
             }
             control => {
