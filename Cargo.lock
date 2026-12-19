@@ -89,6 +89,7 @@ dependencies = [
  "char-host",
  "char-scripted",
  "char-ui-rune",
+ "serde_json",
  "tempfile",
 ]
 

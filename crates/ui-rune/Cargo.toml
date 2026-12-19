@@ -11,5 +11,5 @@ workspace = true
 [dependencies]
 char-api.workspace = true
 char-chat.workspace = true
-rune = { git = "https://github.com/anomalyco/rune", rev = "82d76081efb52fc9091fcfa4eafec70ff7c6366f" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "82d76081efb52fc9091fcfa4eafec70ff7c6366f", features = ["native-file-dialog"] }
 rune-kit-core = { git = "https://github.com/anomalyco/rune", rev = "82d76081efb52fc9091fcfa4eafec70ff7c6366f", features = ["markdown"] }

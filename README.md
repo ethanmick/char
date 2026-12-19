@@ -9,11 +9,22 @@ Install stable Rust, a C compiler for bundled SQLite and the Codex CLI. Use
 `codex login status` to check the active account. If needed, run `codex login`
 and choose ChatGPT.
 
+Run `make help` in the repository root to list commands.
+
+| Command | Result |
+| --- | --- |
+| `make desktop` | Build and launch the desktop app |
+| `make cli` | Build and launch the terminal app |
+| `make build` | Build the workspace without launching either app |
+| `make test` | Run all offline tests, including the headless UI tests |
+| `make test-ui` | Run only the headless desktop tests |
+| `make release` | Build optimized binaries and, on macOS, a locally signed `target/Char.app` |
+
 ### Desktop
 
-Run `cargo run -p char-desktop` in the repository. To build a local macOS app
-with Xcode installed, run `./scripts/bundle-macos` and then `open target/Char.app`.
-The bundle is signed locally. The first build fetches a pinned Rune revision.
+Run `make desktop`. With Xcode installed, run `make release` and then
+`open target/Char.app` to launch the macOS bundle.
+The first build fetches a pinned Rune revision.
 
 - Type immediately. Return sends, Shift+Return adds a line, and a follow-up during a reply steers it. Use Stop or Esc to interrupt.
 - ⌘N starts a chat in the current folder. ⌘O or the folder control starts a chat in a different folder. Set `CHAR_WORKSPACE` to choose the launch folder explicitly.
@@ -28,7 +39,7 @@ editor, Markdown rendering, input handlers and native dialogs.
 
 ### Terminal
 
-Start the CLI from the repository root with `cargo run`.
+Start the CLI from the repository root with `make cli`.
 An installed `char` or `cargo run --release` uses the same defaults.
 
 Char opens the newest session for this folder and your default harness or creates one. Sending
@@ -65,8 +76,13 @@ reconstruct a deleted native thread.
 
 ## Offline development
 
-`cargo test --workspace` uses temporary profiles, an injected scripted harness
+`make test` uses temporary profiles, an injected scripted harness
 and a stub App Server. It requires no sign-in or model calls. Both default executables exclude the scripted harness.
+
+Add renderer-independent chat tests in [chat.rs](apps/desktop/tests/chat.rs).
+The [headless tests](apps/desktop/tests/ui.rs) run the desktop binary and check
+Rune's element tree after starting a new chat or sending a message and receiving
+a reply. Native macOS dialogs need a separate check in a real window.
 
 To test manually, `cargo run --features scripted` adds the `/scripted` command.
 Use it before sending any test messages. For an entirely offline profile,

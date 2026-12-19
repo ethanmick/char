@@ -19,4 +19,9 @@ scripted = ["char-host/scripted"]
 
 [dev-dependencies]
 char-scripted.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
+
+[[test]]
+name = "ui"
+required-features = ["scripted"]

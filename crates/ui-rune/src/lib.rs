@@ -7,6 +7,9 @@ use std::{cell::Cell, thread, time::Duration};
 
 type Start = fn() -> Result<(Chat, Driver)>;
 
+// Tx::open_folder compiles even without a native picker. Require it in every desktop build.
+const _: fn() -> rune::FileDialogs = rune::FileDialogs::native;
+
 #[derive(Default)]
 struct Window {
     chat: Chat,
