@@ -46,22 +46,54 @@ editor, Markdown rendering, input handlers and native dialogs.
 
 ### Customize the desktop sidebar
 
-Run `make sidebar` and open the printed path in your editor. With the default
-profile that's `zed ~/.char/ui/Sidebar.tsx`. Edit the **profile copy** while
-Char is running. For example, change the Chats heading or reverse the order of
-`rows` before mapping them to `SessionRow`. Save to see the new sidebar.
-The [bundled version](plugins/workspaces/chat/src/Sidebar.tsx) uses the
-[same component API](packages/ui/ui.d.ts).
+Run `make sidebar` and open the printed path, usually `~/.char/ui/Sidebar.tsx`.
+Edit the profile copy while Char is running. Save to reload. The
+[bundled sidebar](plugins/workspaces/chat/src/Sidebar.tsx) inherits the layout
+from `ChatSidebar`. Override one part and keep updates to the others.
+
+For example, show the workspace under each chat and change its icon.
+
+```tsx
+import React from "react";
+import {
+  ChatSidebar, Icon, SessionRow, Text,
+  type SidebarProps, type SessionRowProps,
+} from "@char/ui";
+
+function Entry(props: SessionRowProps) {
+  return <SessionRow {...props}
+    leading={<Icon name="terminal" />}
+    subtitle={<Text size={11}>{props.session.workspace || "No folder"}</Text>}
+  />;
+}
+
+export default function Sidebar(props: SidebarProps) {
+  return <ChatSidebar {...props} rowHeight={50} parts={{ SessionRow: Entry }} />;
+}
+```
+
+Define replacements outside the root function to keep their identity stable.
+`parts` accepts `NewChat`, `WorkspacePicker`, `SearchField`, `ArchiveFilter`,
+`Heading`, `SessionList`, `HostRow`, `SessionRow`, `Leading`, `Trailing` and `Footer`.
+A component returning `null` hides its part. Import the original component to
+wrap it. `Leading` and `Trailing` receive the session and replace the default
+icon and status respectively. The default list passes these accessories to
+custom rows. A custom list owns its item rendering.
+
+See the [component types](packages/ui/ui.d.ts), [default components](packages/ui/components.jsx)
+and [composition guide](docs/ui-composition.md) for the primitives, commands and list API.
 
 | Command | Effect |
 |---|---|
-| `make sidebar` | Copy the default TSX and editor declarations into the current profile. |
+| `make sidebar` | Create the sidebar entry point and editor declarations in the current profile. |
 | `make sidebar-grouped` | Start with the [workspace example](packages/ui/Grouped.tsx). It puts pending approvals first, with collapsible workspace groups below. |
 | `make sidebar-restore` | Archive the override next to the original as a timestamped backup and resume the bundled sidebar. |
 | `make test-sidebar` | Type-check both sidebars and check patches and callbacks with 1,000 sessions. |
 
-Run `make bench-sidebar` for worker startup, mount, selection and rename timings
-over the release binary’s pipes. This excludes native layout and paint.
+Run `make bench-sidebar` to compare the bundled sidebar with three experimental
+layouts over the release worker's pipes. Use `make bench-sidebar SIZES="100 1000 5000"`
+to check scaling. See [UI composition and performance](docs/ui-composition.md)
+for measurements, limits and the remaining desktop work.
 
 Both starters refuse to overwrite edits. Use the same `CHAR_HOME` as the app.
 With a packaged Mac app, run `target/Char.app/Contents/MacOS/Char sidebar init`,
@@ -76,13 +108,13 @@ agents stay in the native client. A broken override at startup or a failed
 live callback falls back to the bundled sidebar. Set `CHAR_SAFE=1` on launch
 to ignore the override without touching the file.
 
-The default export receives session summaries, hosts, search and picker state.
-Use `ArchiveFilter` to switch between active and archived sessions. Keep `ArchiveFilter`, `SearchField`, `NewChat`, `WorkspacePicker`, `ScrollView` and `Footer` as
-direct sidebar children, once each when visible. Render each session once using
-its stable ID as the React key. `Button` supports synchronous callbacks. The
-worker supports imports from `react` and `@char/ui`. It has no DOM, Node APIs or
-arbitrary imports. It receives titles and workspace names, so treat the file
-as private code. Process separation is not a hostile-code sandbox.
+A full replacement returns one `Sidebar` with any combination of components.
+Mount at most one `SearchInput` (included in `SearchField`). Use stable item IDs,
+one occurrence per session in the sidebar and synchronous callbacks. The worker
+supports imports from `react` and `@char/ui`. It has no DOM, Node APIs or arbitrary
+imports. Session summaries include titles, harness IDs and workspace names.
+The picker also receives workspace IDs and names. Keep the file private.
+Process separation is not a hostile-code sandbox.
 
 The [reconciler](packages/ui/react.js) emits ordered changes to the retained
 [Rune tree](crates/ui-rune/src/sidebar.rs). The app sends summaries on mount

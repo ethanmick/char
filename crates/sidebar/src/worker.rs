@@ -24,7 +24,7 @@ fn classify(ctx: &rquickjs::Ctx<'_>, fallback: &'static str) -> &'static str {
         Some("Unknown module") => "import",
         Some("Missing default export") => "export",
         Some("Button callback failed") => "callback",
-        Some("Expected one direct Sidebar child") => "placement",
+        Some("Duplicate SearchInput") => "placement",
         Some("Expected a Sidebar" | "Expected one Sidebar root") => "root",
         Some("Unknown native component") => "component",
         Some("Use Text for strings") => "text",
@@ -144,14 +144,14 @@ impl Worker {
                 Some("import") => "Resolve imports: only react and @char/ui are available.",
                 Some("export") => "Load Sidebar.tsx: expected a default exported function.",
                 Some("callback") => "Invoke Button.onClick: handler threw or returned a promise.",
-                Some("placement") => {
-                    "Validate layout: a direct Sidebar control was nested or repeated."
-                }
+                Some("placement") => "Validate layout: mount at most one SearchInput.",
                 Some("root") => "Validate root: expected exactly one Sidebar.",
                 Some("component") => "Validate layout: unknown native component.",
                 Some("text") => "Validate content: wrap strings in Text.",
                 Some("child") => "Validate layout: a leaf control received children.",
-                Some("handler") => "Validate Button: expected an onClick function.",
+                Some("handler") => {
+                    "Validate Pressable: supply either a command or an onClick function."
+                }
                 Some("module") => "Initialize Sidebar.tsx: exception during module evaluation.",
                 Some("render") => "Render Sidebar.tsx: component threw during a React update.",
                 _ => "Initialize sidebar worker: failed to start the embedded renderer.",

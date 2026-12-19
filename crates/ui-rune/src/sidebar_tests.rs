@@ -49,17 +49,28 @@ fn background_preview_refreshes_through_cached_containers_without_worker_traffic
     assert_eq!(initial["upsert"][0]["title"], "Draft");
     assert!(!initial.to_string().contains("original"));
     let nodes = [
-        Component::Sidebar,
-        Component::ScrollView,
-        Component::Column,
-        Component::SessionRow {
-            target: id.to_string(),
-            text: "Draft".into(),
+        Widget::Sidebar,
+        Widget::ScrollView { row_height: None },
+        Widget::Box { direction: None },
+        Widget::Pressable {
+            command: Some(Command::Select),
+            target: Some(id.to_string()),
+            label: None,
             active: false,
             disabled: false,
-            status: "idle".into(),
         },
-    ];
+        Widget::Text {
+            target: Some(id.to_string()),
+            text: "Draft".into(),
+            size: None,
+            weight: None,
+            color: None,
+        },
+    ]
+    .map(|kind| Component {
+        kind,
+        style: Style::default(),
+    });
     let ops = (1..)
         .zip(nodes)
         .flat_map(|(id, node)| {

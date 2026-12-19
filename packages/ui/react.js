@@ -6,23 +6,21 @@ import reconciler from "react-reconciler";
 import { ConcurrentRoot, DefaultEventPriority } from "react-reconciler/constants";
 export { React };
 // Describe only public data. Never serialize closures, children or React internals.
-const kinds = new Set(["Sidebar", "Row", "Column", "ScrollView", "NewChat",
-  "SearchField", "ArchiveFilter", "WorkspacePicker", "HostRow", "SessionRow", "Footer", "Text", "Button", "Icon"]);
+const kinds = new Set(["Sidebar", "Box", "ScrollView", "Pressable", "Text", "Icon", "SearchInput", "Browser"]);
+const layout = ["height", "width", "grow", "gap", "px", "pt", "radius", "fill", "border", "center"];
 function propsOf(type, p) {
   if (!kinds.has(type)) throw Error("Unknown native component");
+  const props = {};
+  for (const key of layout) if (p[key] !== undefined) props[key] = p[key];
   switch (type) {
-    case "HostRow":
-      return { target: p.host.id, text: p.host.name, status: p.host.state };
-    case "SessionRow":
-      return { target: p.session.id, text: p.session.title, active: p.active,
-        disabled: !!p.disabled, status: p.session.activity === "idle" && p.session.unread
-          ? "unread" : p.session.activity };
-    case "Button":
-      if (typeof p.onClick !== "function") throw Error("Missing click handler");
-      return { text: p.children };
-    case "Text": return { text: p.children, variant: p.variant };
-    case "Icon": return { icon: p.name };
-    default: return {};
+    case "Box": return { ...props, direction: p.direction };
+    case "ScrollView": return { ...props, rowHeight: p.rowHeight };
+    case "Pressable":
+      if (p.command ? p.onClick != null : typeof p.onClick !== "function") throw Error("Missing click handler");
+      return { ...props, command: p.command, target: p.target, label: p.label, disabled: !!p.disabled, active: !!p.active };
+    case "Text": return { ...props, text: p.children, target: p.target, size: p.size, weight: p.weight, color: p.color };
+    case "Icon": return { ...props, icon: p.name, size: p.size, color: p.color };
+    default: return props;
   }
 }
 const no = () => false, noop = () => {}, identity = (x) => x;
@@ -31,23 +29,25 @@ export function create() {
   let nextId = 0, ops = [];
   const container = { id: 0, children: [] };
   const handlers = new Map();
+  const ranges = new Map();
+  const editors = new Set();
+  function bind({ id, type, props }) {
+    if (type === "Pressable") handlers.set(id, props.onClick);
+    if (type === "ScrollView") ranges.set(id, props.onRange);
+    if (type === "SearchInput") editors.add(id);
+  }
   function checkChild(parent, child) {
-    const rootOnly = ["NewChat", "SearchField", "ArchiveFilter", "WorkspacePicker", "ScrollView", "Footer"];
     if (parent.id === 0 ? child.type !== "Sidebar" : child.type === "Sidebar") {
       throw Error("Expected one Sidebar root");
     }
-    if (rootOnly.includes(child.type) &&
-        (parent.type !== "Sidebar" || parent.children.some(c => c !== child && c.type === child.type))) {
-      throw Error("Expected one direct Sidebar child");
-    }
-    if (parent.id && !["Sidebar", "Row", "Column", "ScrollView"].includes(parent.type)) {
+    if (parent.id && !["Sidebar", "Box", "Pressable", "ScrollView"].includes(parent.type)) {
       throw Error("Unexpected child");
     }
   }
   function mount(node) {
     const { id, type, props, children } = node;
     ops.push({ op: "create", id, type, ...propsOf(type, props) });
-    if (type === "Button") handlers.set(id, props.onClick);
+    bind(node);
     for (const child of children) {
       checkChild(node, child);
       mount(child);
@@ -56,6 +56,8 @@ export function create() {
   }
   function detach(node) {
     handlers.delete(node.id);
+    ranges.delete(node.id);
+    editors.delete(node.id);
     node.children.forEach(detach);
   }
   function remove(parent, child) {
@@ -89,13 +91,13 @@ export function create() {
     detachDeletedInstance: noop,
     createInstance: (type, props) => ({ id: ++nextId, type, props, children: [] }),
     createTextInstance: () => { throw Error("Use Text for strings"); },
-    shouldSetTextContent: type => type === "Text" || type === "Button",
+    shouldSetTextContent: type => type === "Text",
     finalizeInitialChildren: no,
     commitUpdate: (node, type, prev, next) => {
       node.props = next;
-      if (type === "Button") handlers.set(node.id, next.onClick);
+      bind(node);
       const a = propsOf(type, prev), b = propsOf(type, next);
-      const changed = Object.keys(b).filter(k => a[k] !== b[k]);
+      const changed = [...new Set([...Object.keys(a), ...Object.keys(b)])].filter(k => a[k] !== b[k]);
       if (changed.length === 1 && changed[0] === "text") {
         ops.push({ op: "text", id: node.id, text: b.text });
       } else if (changed.length) {
@@ -144,7 +146,7 @@ export function create() {
     fail,
     noop,
   );
-  return function update(element, click, notify) {
+  return function update(element, click, range, notify) {
     error = null;
     renderer.flushSyncFromReconciler(() => {
       if (click) {
@@ -154,6 +156,7 @@ export function create() {
           throw Error("Button callback failed");
         }
       }
+      if (range) ranges.get(range.id)?.({ start: range.start, count: range.count });
       notify();
       if (element) renderer.updateContainerSync(element, root, null, null);
     });
@@ -162,6 +165,7 @@ export function create() {
     renderer.flushPassiveEffects();
     drain(tasks);
     if (error) throw error;
+    if (editors.size > 1) throw Error("Duplicate SearchInput");
     if (container.children.length !== 1 || container.children[0].type !== "Sidebar") {
       throw Error("Expected a Sidebar");
     }

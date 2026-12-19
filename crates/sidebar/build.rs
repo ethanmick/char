@@ -5,6 +5,7 @@ fn main() {
     for file in [
         "queue.js",
         "index.js",
+        "components.jsx",
         "react.js",
         "build.mjs",
         "package.json",

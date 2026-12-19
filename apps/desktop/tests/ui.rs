@@ -3,8 +3,16 @@ use serde_json::{Value, json};
 use std::{fs, process::Command};
 
 fn render(events: Value) -> Vec<Value> {
+    render_sidebar(events, None)
+}
+
+fn render_sidebar(events: Value, source: Option<&str>) -> Vec<Value> {
     let profile = tempfile::tempdir().unwrap();
     let home = profile.path();
+    if let Some(source) = source {
+        fs::create_dir(home.join("ui")).unwrap();
+        fs::write(home.join("ui/Sidebar.tsx"), source).unwrap();
+    }
     let script = home.join("events.json");
     let tree = home.join("tree.json");
     let config = json!({"default_harness": char_scripted::ID, "tick_ms": 2});
@@ -12,6 +20,7 @@ fn render(events: Value) -> Vec<Value> {
     fs::write(&script, events.to_string()).unwrap();
 
     let output = Command::new(env!("CARGO_BIN_EXE_char-desktop"))
+        .env_remove("CHAR_SAFE")
         .env("CHAR_HOME", home)
         .env("CHAR_WORKSPACE", home)
         .arg("--script")
@@ -192,7 +201,7 @@ fn live_sidebar_replacement_keeps_running_chat_draft_and_last_good_callbacks() {
     let mut trace = String::new();
     for line in BufReader::new(app.stderr.take().unwrap()).lines() {
         let line = line.unwrap();
-        if !installed && line.contains("fields=upsert operations=1") {
+        if !installed && line.contains("fields=upsert operations=") {
             char_sidebar::manage(Some(&dir), Some("grouped")).unwrap();
             installed = true;
         } else if line.contains("generation=2 mount=true") {
@@ -269,4 +278,73 @@ fn archive_filter_hides_the_archived_chat_from_the_active_list() {
         !ui.iter()
             .any(|e| e["role"] == "button" && e["label"] == "Archive me")
     );
+}
+
+#[test]
+fn partial_override_keeps_native_selection_and_the_inherited_controls() {
+    let ui = render_sidebar(
+        json!([
+            {"t":0.1,"type":"type","text":"Keep this","every":0.005},
+            {"t":0.25,"type":"key","name":"Enter"},
+            {"t":0.45,"type":"tap","key":"new","wait_s":2},
+            {"t":0.65,"type":"tap","x":70,"y":185}
+        ]),
+        Some(
+            r#"
+        import React from "react";
+        import { ChatSidebar, SessionRow, Text, Row, Icon } from "@char/ui";
+        function Footer(){return <Row><Icon name="terminal"/><Text>My footer</Text></Row>}
+        function Entry(props){return <SessionRow {...props} leading={<Text>+</Text>} subtitle={<Text>Project</Text>} />}
+        export default props => <ChatSidebar {...props} rowHeight={50} parts={{Footer, SessionRow: Entry}} />
+    "#,
+        ),
+    );
+    assert!(ui.iter().any(|e| e["text"] == "My footer"));
+    assert!(ui.iter().any(|e| e["text"] == "+"));
+    let sidebar_rect = |text: &str| {
+        let el = ui
+            .iter()
+            .find(|e| e["text"] == text && e["path"].as_str().unwrap().contains("/sidebar/"))
+            .unwrap();
+        &el["rect"]
+    };
+    let title = sidebar_rect("Keep this");
+    let subtitle = sidebar_rect("Project");
+    assert!(title[3].as_f64().unwrap() > 0.0);
+    assert!(
+        title[1].as_f64().unwrap() + title[3].as_f64().unwrap() <= subtitle[1].as_f64().unwrap()
+    );
+    assert!(ui.iter().any(|e| e["key"] == "timeline"));
+    assert!(ui.iter().any(|e| e["key"] == "search"));
+    assert!(
+        ui.iter()
+            .any(|e| e["key"] == "input" && e["focused"] == true)
+    );
+}
+
+#[test]
+fn native_scroll_replaces_the_mounted_range_in_a_large_list() {
+    let ui = render_sidebar(
+        json!([
+            {"t":0.2,"type":"scroll","x":130,"y":300,"dy":-3800,"dur":0.4}
+        ]),
+        Some(
+            r#"
+        import React from "react";
+        import { ChatSidebar, VirtualList, Text } from "@char/ui";
+        const items=Array.from({length:5000},(_,i)=>String(i));
+        function List(){return <VirtualList items={items} itemKey={s=>s} renderItem={s=><Text>{"Line "+s}</Text>}/>}
+        export default props=><ChatSidebar {...props} parts={{SessionList:List}}/>
+    "#,
+        ),
+    );
+    let lines: Vec<_> = ui
+        .iter()
+        .filter(|e| e["text"].as_str().is_some_and(|t| t.starts_with("Line ")))
+        .collect();
+    assert!(lines.len() <= 60);
+    assert!(lines.iter().any(
+        |e| e["text"] == "Line 105" && (160.0..700.0).contains(&e["rect"][1].as_f64().unwrap())
+    ));
+    assert!(!lines.iter().any(|e| e["text"] == "Line 0"));
 }

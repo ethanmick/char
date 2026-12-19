@@ -12,9 +12,9 @@ sidebar-grouped: ## Install the example grouped by workspace into a fresh profil
 sidebar-restore: ## Archive a profile override and resume the bundled sidebar
 	cargo run --quiet --locked -p char-desktop -- sidebar restore
 
-bench-sidebar: ## Measure 1,000 sessions in the release worker, excluding layout and paint
+bench-sidebar: ## Compare release worker layouts (default 1,000 sessions, override with SIZES)
 	cargo build --locked --release -p char-desktop
-	node packages/ui/bench.mjs "$${CARGO_TARGET_DIR:-target}/release/char-desktop"
+	node packages/ui/bench.mjs "$${CARGO_TARGET_DIR:-target}/release/char-desktop" $(SIZES)
 
 test-sidebar: ## Check the TSX API and incremental renderer
 	cargo build --locked -p char-sidebar
