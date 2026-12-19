@@ -778,3 +778,5 @@ mod tests {
         assert_eq!(host.workspace_name(&host.workspaces[2].path), "other");
     }
 }
+
+pub mod sidebar;

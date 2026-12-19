@@ -1,0 +1,19 @@
+{
+  "name": "@char/ui",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "tsc && node build.mjs && node test.mjs"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-reconciler": "0.34.0",
+    "sucrase": "3.35.1"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.4",
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3"
+  }
+}

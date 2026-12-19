@@ -1,3 +1,5 @@
+#[path = "sidebar.rs"]
+mod sidebar;
 #[path = "view.rs"]
 mod view;
 use char_api::{Change, Failure, Kind, Result};
@@ -15,6 +17,8 @@ struct Window {
     chat: Chat,
     input: TextEdit,
     search: TextEdit,
+    sidebar: sidebar::Sidebar,
+    override_path: Option<std::path::PathBuf>,
     narrow: Cell<bool>,
     hidden: bool,
     drawer: bool,
@@ -23,12 +27,24 @@ struct Window {
     copied_path: bool,
     details: bool,
     copied: Option<i64>,
+    timeline_version: u64,
     worker: Option<thread::JoinHandle<()>>,
     start: Option<Start>,
     handle: Option<rune::AppHandle<Window>>,
 }
 
 impl Window {
+    fn sync_sidebar(&mut self) {
+        self.sidebar.sync(
+            &self.chat,
+            &self.search.text,
+            self.choosing,
+            self.archived,
+            false,
+            None,
+        );
+    }
+
     fn connect(&mut self) {
         let (Some(start), Some(handle)) = (self.start, self.handle.clone()) else {
             return;
@@ -39,6 +55,14 @@ impl Window {
                 self.input = TextEdit::new(chat.draft.clone());
                 self.input.focused = true;
                 self.chat = chat;
+                self.sidebar
+                    .start(self.override_path.clone(), handle.clone());
+                self.archived = self
+                    .chat
+                    .current()
+                    .is_some_and(|t| t.session.setup.archived);
+                self.sidebar
+                    .sync(&self.chat, "", false, self.archived, true, None);
                 self.worker = Some(thread::spawn(move || {
                     driver(Box::new(move |event| {
                         handle.update(move |w, tx| w.receive(event, tx));
@@ -63,9 +87,35 @@ impl Window {
             None
         };
         let sent = matches!(&event,Event::Changed(runtime,session,Some(Change::Added(Kind::User|Kind::Steering,_)),_) if self.chat.selected.is_some_and(|id|id.runtime==*runtime&&id.session==session.id));
+        let catalog = matches!(
+            event,
+            Event::Connected(..) | Event::Offline(..) | Event::Registered(..)
+        );
+        let changed = match &event {
+            Event::Changed(runtime, s, ..) => Some(char_api::client::SessionRef {
+                runtime: *runtime,
+                session: s.id,
+            }),
+            Event::Open(id, _) => Some(*id),
+            _ => None,
+        };
+        let delta = matches!(event, Event::Delta(..));
+        // Observe actual appends instead of duplicating the client's list
+        // of changes that produce items. Snapshots and streaming deltas can
+        // also replace or extend text without changing the item count.
+        let before = self.chat.items.len();
+        let replaces_text = match &event {
+            Event::Open(..) => true,
+            Event::Delta(id, ..) => Some(*id) == self.chat.selected,
+            Event::Changed(_, _, Some(Change::Delta(_)), _) => changed == self.chat.selected,
+            _ => false,
+        };
         let configured = matches!(&event, Event::Changed(runtime,session,Some(Change::SetupChanged|Change::CleanupFailed(_)),_) if self.chat.selected.is_some_and(|id|id.runtime==*runtime&&id.session==session.id));
         let was_working = self.chat.progress().is_some();
         self.chat.apply(event);
+        if replaces_text || before != self.chat.items.len() {
+            self.timeline_version += 1;
+        }
         let opened = opening.is_some() && opening == self.chat.selected;
         if opened || configured {
             self.copied_path = false;
@@ -86,6 +136,16 @@ impl Window {
             self.copied = None;
             self.search = TextEdit::new("");
             tx.instant();
+        }
+        if !delta {
+            self.sidebar.sync(
+                &self.chat,
+                &self.search.text,
+                self.choosing,
+                self.archived,
+                catalog,
+                changed,
+            );
         }
         if opened || sent || configured || (was_working && self.chat.progress().is_none()) {
             tx.focus(
@@ -111,6 +171,7 @@ impl Window {
             self.drawer = self.narrow.get();
             self.hidden = false;
             self.search = TextEdit::new("");
+            self.sync_sidebar();
             tx.instant();
             return;
         }
@@ -161,6 +222,7 @@ impl Window {
     fn send(&mut self, tx: &mut Tx) {
         self.details = false;
         self.chat.send();
+        self.sync_sidebar();
         if self.input.text.as_str() != self.chat.draft {
             self.input = TextEdit::new(self.chat.draft.clone());
         }
@@ -169,6 +231,7 @@ impl Window {
 
     fn toggle(&mut self, tx: &mut Tx) {
         self.choosing = false;
+        self.sync_sidebar();
         if self.narrow.get() {
             self.drawer = !self.drawer
         } else {
@@ -202,11 +265,12 @@ impl Window {
             Key::Escape if self.chat.current().is_some_and(|t| t.busy()) => self.chat.stop(),
             _ => return false,
         }
+        self.sync_sidebar();
         true
     }
 }
 
-pub fn run(start: Start) {
+pub fn run(start: Start, override_path: Option<std::path::PathBuf>) {
     let spec = AppSpec {
         min_size: Some((580., 440.)),
         on_key: Some(Window::key),
@@ -215,6 +279,7 @@ pub fn run(start: Start) {
     let app = rune::App::new(spec);
     let mut state = Window {
         start: Some(start),
+        override_path,
         handle: Some(app.handle()),
         ..Window::default()
     };

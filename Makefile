@@ -1,7 +1,24 @@
-.PHONY: desktop cli build release test test-ui help remote ios ios-build ios-device ios-install
+.PHONY: bench-sidebar sidebar sidebar-grouped sidebar-restore test-sidebar desktop cli build release test test-ui help remote ios ios-build ios-device ios-install
 
 desktop: ## Build and run the desktop app
 	cargo run --locked -p char-desktop
+
+sidebar: ## Export the bundled sidebar into this profile without overwriting edits
+	cargo run --quiet --locked -p char-desktop -- sidebar init
+
+sidebar-grouped: ## Install the example grouped by workspace into a fresh profile
+	cargo run --quiet --locked -p char-desktop -- sidebar grouped
+
+sidebar-restore: ## Archive a profile override and resume the bundled sidebar
+	cargo run --quiet --locked -p char-desktop -- sidebar restore
+
+bench-sidebar: ## Measure 1,000 sessions in the release worker, excluding layout and paint
+	cargo build --locked --release -p char-desktop
+	node packages/ui/bench.mjs "$${CARGO_TARGET_DIR:-target}/release/char-desktop"
+
+test-sidebar: ## Check the TSX API and incremental renderer
+	cargo build --locked -p char-sidebar
+	npm --prefix packages/ui test
 
 cli: ## Build and run the terminal app
 	cargo run --locked -p char
@@ -19,6 +36,7 @@ endif
 
 test: ## Run all offline tests, including headless UI tests
 	cargo test --locked --workspace --all-features
+	npm --prefix packages/ui test
 
 test-ui: ## Run just the headless desktop tests
 	cargo test --locked -p char-desktop --features scripted --test ui
@@ -27,7 +45,7 @@ remote: ## Run the foreground application server
 	cargo run --locked -p char -- serve
 
 help: ## List available commands
-	@awk -F ': ## ' '/^[a-z-]+: ## / { printf "  make %-10s %s\n", $$1, $$2 }' Makefile
+	@awk -F ': ## ' '/^[a-z-]+: ## / { printf "  make %-18s %s\n", $$1, $$2 }' Makefile
 
 ios: ## Launch the Rust client on a booted iPhone simulator
 	./scripts/ios

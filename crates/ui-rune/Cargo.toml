@@ -18,3 +18,14 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "82d76081efb52fc9091fc
 
 [target.'cfg(target_os = "ios")'.dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "82d76081efb52fc9091fcfa4eafec70ff7c6366f" }
+
+[target.'cfg(not(target_os = "ios"))'.dependencies.char-sidebar]
+path = "../sidebar"
+
+[target.'cfg(not(target_os = "ios"))'.dependencies.rune-embed]
+git = "https://github.com/anomalyco/rune"
+rev = "82d76081efb52fc9091fcfa4eafec70ff7c6366f"
+default-features = false
+
+[dev-dependencies]
+char-client.workspace = true

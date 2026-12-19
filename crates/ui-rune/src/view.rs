@@ -1,9 +1,7 @@
 use super::*;
 use crate::shared::*;
 use char_api::Activity;
-use rune::{
-    Color, Cursor, Cx, El, ScrollSpec, TextStyle, auto_grow, col, el, icon, row, text_input,
-};
+use rune::{Color, Cursor, Cx, El, TextStyle, auto_grow, col, el, icon, row, text_input};
 use rune_kit_core::{Kit, glyphs as g};
 impl Conversation for Window {
     fn chat(&mut self) -> &mut Chat {
@@ -19,314 +17,6 @@ impl Conversation for Window {
         self.details = false;
     }
 }
-fn sidebar(w: &Window, t: &Theme, width: f32) -> El {
-    let search = text_input(&w.search, TextStyle::new(13., 420.))
-        .key("search")
-        .label("Search chats")
-        .grow(1.)
-        .min_w(0.)
-        .color(t.ink)
-        .placeholder("Search chats", t.muted)
-        .on_edit(|w: &mut Window| &mut w.search);
-    let mut find = row()
-        .h(34.)
-        .center_y()
-        .gap(8.)
-        .px(10.)
-        .radius(8.)
-        .child(icon(&g::SEARCH, 16.).color(t.muted))
-        .child(search);
-    if !w.search.text.is_empty() {
-        find = find.child(
-            t.icon_button("clear", "Clear search", &g::CLOSE)
-                .size(22., 22.)
-                .on_press(|w: &mut Window| w.search = TextEdit::new("")),
-        );
-    }
-    let mut list = col()
-        .grow(1.)
-        .min_h(0.)
-        .key("sessions")
-        .scroll(ScrollSpec::default())
-        .gap(3.);
-    let query = w.search.text.trim().to_lowercase();
-    let mut count = 0;
-    for (index, host) in w.chat.hosts.iter().enumerate() {
-        let runtime = host.id;
-        if w.chat.multi() {
-            let mut group = row()
-                .key(format!("host-{runtime}"))
-                .px(10.)
-                .h(32.)
-                .center_y()
-                .gap(6.)
-                .child(
-                    label(&host.name, 12., 560., t.muted)
-                        .grow(1.)
-                        .min_w(0.)
-                        .truncate(),
-                );
-            if !host.online {
-                group = if w.chat.stopped_owner(runtime) {
-                    group.child(
-                        t.button("local-stopped", "Show why local work stopped")
-                            .help("Show why local work stopped")
-                            .child(label("Stopped · Details", 12., 520., t.accent))
-                            .on_press(move |w: &mut Window| {
-                                if w.chat.selected.is_none_or(|id| id.runtime != runtime) {
-                                    w.chat.show_stopped_owner(runtime);
-                                }
-                                w.drawer = false;
-                                w.details = true;
-                            }),
-                    )
-                } else if host.error.is_some() {
-                    group.child(
-                        t.button(
-                            format!("retry-{index}"),
-                            format!("Reconnect to {}", host.name),
-                        )
-                        .help("Offline · Retry connection")
-                        .child(label("Offline · Retry", 12., 520., t.accent))
-                        .on_press(move |w: &mut Window| w.chat.retry(runtime)),
-                    )
-                } else {
-                    group.child(label("Connecting…", 12., 440., t.muted))
-                };
-            }
-            list = list.child(group);
-        }
-        if w.choosing {
-            for ws in &host.workspaces {
-                let id = ws.id;
-                let path = ws.path.display().to_string();
-                let name = host.workspace_name(&ws.path);
-                let mut button = t
-                    .button(
-                        format!("workspace-{}", id.workspace),
-                        format!("New chat on {} in {path}", host.name),
-                    )
-                    .help(path.clone())
-                    .px(10.)
-                    .h(35.)
-                    .gap(9.)
-                    .child(icon(&g::FOLDER, 16.).color(t.muted))
-                    .child(
-                        label(name, 13., 420., if host.online { t.ink } else { t.muted })
-                            .grow(1.)
-                            .min_w(0.)
-                            .truncate(),
-                    );
-                if host.online {
-                    button = button.on_press(move |w: &mut Window| w.chat.create(id));
-                } else {
-                    button = button.cursor(Cursor::Default).focusable(false);
-                }
-                list = list.child(button);
-            }
-            if index == 0 && host.online {
-                list = list.child(
-                    t.button("other-folder", "Choose another folder on this Mac")
-                        .px(10.)
-                        .gap(9.)
-                        .child(icon(&g::FOLDER, 16.).color(t.muted))
-                        .child(label("Other folder…", 13., 420., t.ink).grow(1.))
-                        .on_press(Window::local_folder),
-                );
-            } else if host.online {
-                list = list.child(
-                    t.button(
-                        format!("browse-{runtime}"),
-                        format!("Browse folders on {}", host.name),
-                    )
-                    .px(10.)
-                    .gap(9.)
-                    .child(icon(&g::FOLDER, 16.).color(t.muted))
-                    .child(label("Browse folders…", 13., 420., t.ink).grow(1.))
-                    .on_press(move |w: &mut Window| w.chat.browse(runtime, None)),
-                );
-            }
-            continue;
-        }
-        let before = count;
-        for chat in w.chat.threads.iter().filter(|thread| {
-            thread.id.runtime == runtime && thread.session.setup.archived == w.archived
-        }) {
-            let id = chat.id;
-            let mut title = chat.title();
-            if title == "New chat" && chat.session.preview.is_none() {
-                if chat.session.workspace.is_none() {
-                    title = format!("Chat #{}", id.session);
-                } else if w.chat.selected == Some(id) && !w.chat.draft.is_empty() {
-                    title = "Draft".into()
-                } else if !chat.busy() {
-                    continue;
-                }
-            }
-            if !title.to_lowercase().contains(&query) {
-                continue;
-            }
-            count += 1;
-            let active = w.chat.selected == Some(id);
-            let mut entry = t
-                .button(format!("session-{id}"), title.clone())
-                .help_when_truncated(title.clone())
-                .px(10.)
-                .h(35.)
-                .gap(9.)
-                .fill(if active { t.soft } else { t.rail })
-                .child(icon(&BUBBLE, 16.).color(if active { t.ink } else { t.muted }))
-                .child(
-                    label(title, 13., if active { 540. } else { 420. }, t.ink)
-                        .truncate()
-                        .grow(1.)
-                        .min_w(0.),
-                );
-            let status = match chat.session.activity {
-                Activity::AwaitingApproval => Some("Review"),
-                Activity::Running => Some("Working"),
-                Activity::Interrupted => Some("Stopped"),
-                Activity::Idle => None,
-            };
-            if !host.online {
-                entry = entry.opacity(0.58).focusable(false).cursor(Cursor::Default);
-            } else if let Some(st) = status {
-                entry = entry.child(label(
-                    st,
-                    11.,
-                    520.,
-                    if chat.busy() { t.accent } else { t.muted },
-                ));
-            } else if w.chat.unread.contains(&id) {
-                entry = entry.child(el().size(7., 7.).radius(4.).fill(t.accent));
-            }
-            if host.online {
-                entry = entry.on_press(move |w: &mut Window, tx: &mut Tx| {
-                    w.drawer = false;
-                    w.chat.select(id);
-                    tx.focus("input", false);
-                });
-            }
-            list = list.child(entry);
-        }
-        if w.chat.multi() && count == before && host.online && query.is_empty() {
-            list = list.child(label("No chats yet", 13., 420., t.muted).px(10.));
-        }
-    }
-    if count == 0 && !w.choosing && (!w.chat.multi() || !query.is_empty()) {
-        list = list.child(
-            label(
-                if query.is_empty() {
-                    "No chats yet"
-                } else {
-                    "No matching chats"
-                },
-                13.,
-                420.,
-                t.muted,
-            )
-            .px(10.),
-        )
-    }
-    if w.choosing && w.chat.browsing.is_some() {
-        list = folder_list::<Window>(&w.chat, t);
-    }
-    let mut heading = row()
-        .pt(10.)
-        .px(10.)
-        .center_y()
-        .child(label(
-            if w.archived { "Archived" } else { "Chats" },
-            12.,
-            560.,
-            t.muted,
-        ))
-        .child(spacer());
-    if w.archived || w.chat.threads.iter().any(|c| c.session.setup.archived) {
-        let name = if w.archived {
-            "Show chats"
-        } else {
-            "Show archived chats"
-        };
-        heading = heading.child(
-            t.icon_button(
-                "archive-filter",
-                name,
-                if w.archived { &BUBBLE } else { &ARCHIVE },
-            )
-            .on_press(|w: &mut Window| w.archived = !w.archived),
-        );
-    } else {
-        heading = heading.h(42.);
-    }
-    col()
-        .key("sidebar")
-        .h_full()
-        .w(width)
-        .fill(t.rail)
-        .px(12.)
-        .gap(4.)
-        .child(row().h(50.).window_drag())
-        .child(if !w.chat.multi() && !w.chat.online() {
-            el().h(36.)
-        } else {
-            t.button("new", if w.choosing { "Cancel" } else { "New chat" })
-                .h(36.)
-                .fill(t.raised)
-                .border(1., t.line)
-                .shadow(1., 2., Color::srgb(0).alpha(0.035))
-                .gap(9.)
-                .px(10.)
-                .child(icon(if w.choosing { &g::CLOSE } else { &PEN }, 17.).color(t.ink))
-                .child(label(
-                    if w.choosing { "Cancel" } else { "New chat" },
-                    13.,
-                    540.,
-                    t.ink,
-                ))
-                .child(spacer())
-                .child(label("⌘N", 12., 440., t.muted))
-                .on_press(Window::new_chat)
-        })
-        .child(if w.choosing {
-            row().px(10.).h(34.).center_y().child(
-                label(
-                    w.chat
-                        .browsing
-                        .as_ref()
-                        .and_then(|(id, _)| w.chat.hosts.iter().find(|h| h.id == *id))
-                        .map_or("Choose a workspace", |h| h.name.as_str()),
-                    13.,
-                    540.,
-                    t.ink,
-                )
-                .truncate(),
-            )
-        } else {
-            find
-        })
-        .child(
-            if w.chat.multi()
-                && (w.choosing
-                    || (!w.archived && !w.chat.threads.iter().any(|t| t.session.setup.archived)))
-            {
-                el().h(3.)
-            } else {
-                heading
-            },
-        )
-        .child(list)
-        .child(
-            row()
-                .px(9.)
-                .h(56.)
-                .center_y()
-                .gap(6.)
-                .child(icon(&EMBER, 22.))
-                .child(label("Char", 14., 640., t.ink)),
-        )
-}
-
 fn composer(w: &Window, t: &Theme, width: f32) -> El {
     let Some(thread) = w.chat.current() else {
         return el();
@@ -434,7 +124,10 @@ fn composer(w: &Window, t: &Theme, width: f32) -> El {
             t.muted,
         )
         .on_edit(|s: &mut Window| &mut s.input)
-        .on_input_change(|s: &mut Window, _| s.chat.edit(s.input.text.to_string()))
+        .on_input_change(|s: &mut Window, _| {
+            s.chat.edit(s.input.text.to_string());
+            s.sync_sidebar()
+        })
         .on_submit(Window::send);
     let mut controls = row()
         .center_y()
@@ -695,7 +388,7 @@ pub fn render(w: &Window, cx: &mut Cx<Window>) -> El {
         row()
             .h_full()
             .w(rail + 1.)
-            .child(sidebar(w, t, rail))
+            .child(sidebar::render(w, t, rail))
             .child(el().w(1.).h_full().fill(t.line))
     };
     if side > 0. {
@@ -756,7 +449,21 @@ pub fn render(w: &Window, cx: &mut Cx<Window>) -> El {
             );
         }
     } else {
-        content = content.child(transcript::<Window>(&w.chat, w.copied, t, col_w));
+        // Sidebar commits and input edits must not rebuild Markdown or lose selection.
+        let version = (
+            w.timeline_version,
+            w.chat.selected,
+            w.copied,
+            col_w.to_bits(),
+            t.dark,
+            w.chat.older,
+            w.chat.online(),
+            w.chat.error().is_some(),
+            w.chat.current().map(|c| c.session.activity as u8),
+        );
+        content = content.child(rune::memo("timeline", version, || {
+            transcript::<Window>(&w.chat, w.copied, t, col_w)
+        }));
     }
     if w.chat.current().is_none() {
         content = content.child(

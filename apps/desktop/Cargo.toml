@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+char-sidebar = { path = "../../crates/sidebar" }
 char-client.workspace = true
 char-api.workspace = true
 char-host.workspace = true
