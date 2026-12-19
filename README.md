@@ -3,6 +3,12 @@
 Char is a Rust workspace for a headless agent runtime and replaceable clients.
 Desktop, terminal and iPhone clients use the runtime’s **Codex CLI with ChatGPT sign-in** by default.
 
+**Codex runs without a sandbox or approval prompts.** On every new or resumed
+thread, Char requests `danger-full-access` and `approvalPolicy: never`. Commands
+can access files outside the project with the runtime account’s permissions.
+This applies to local and shared runtimes, including work started from a paired
+phone. Update and restart the runtime that owns the session to apply the change.
+
 ## Run Char
 
 Install stable Rust, a C compiler for bundled SQLite and the Codex CLI. Use
@@ -35,7 +41,7 @@ and the TSX transformer. It runs without Node or a browser.
 
 - Type immediately. Return sends, Shift+Return adds a line, and a follow-up during a reply steers it. Use Stop or Esc to interrupt.
 - ⌘N starts a chat in the current folder. ⌘O or the folder control starts a chat in a different folder. Set `CHAR_WORKSPACE` to choose the launch folder explicitly.
-- ⌘B toggles the sidebar and ⌘F searches chat titles. Switching chats keeps other work running. Review pending approvals above the composer.
+- ⌘B toggles the sidebar and ⌘F searches chat titles. Switching chats keeps other work running.
 - When another app owns the profile, enable sharing there or close it and click Retry.
 
 The [desktop entry point](apps/desktop/src/main.rs) connects the [local host](crates/host/src/worker.rs)
@@ -97,13 +103,12 @@ Start the CLI from the repository root with `make cli`.
 An installed `char` or `cargo run --release` uses the same defaults.
 
 Char opens the newest session for this folder and your default harness or creates one. Sending
-a message starts Codex in the session’s working directory. It can edit workspace files and
-run commands. Char requests workspace-write access and routes on-request
-approvals to you. It checks ChatGPT authentication before each submission
+a message starts Codex in the session’s working directory.
+Char checks ChatGPT authentication before each submission
 and leaves authentication to Codex. There is no API-key fallback.
 
 - Enter sends text. While Codex works, send a correction to steer it.
-- Ctrl+C stops the current work. Respond to a request with `/allow` or `/deny`.
+- Ctrl+C stops the current work.
 - Use `/new Review`, `/list` and `/switch 1` to manage local sessions.
   To keep an unsent draft, press Ctrl+K and type a command without the slash.
 - `/event ID TEXT` submits real work to the selected harness. Reusing an event
@@ -321,9 +326,11 @@ To exercise the same offline profile in a window after quitting the CLI,
 run `CHAR_HOME="$profile" cargo run -p char-desktop --features scripted`.
 
 Try `slow` to steer a simulated response or `permission` to review a simulated
-request. The default harness setting is `local.codex#harness`. The interactive
-poll interval accepts 1–1000 milliseconds. Existing sessions keep their
-original harness binding.
+request. Respond with `/allow` or `/deny`.
+
+The default harness setting is `local.codex#harness`. The interactive poll
+interval accepts 1–1000 milliseconds. Existing sessions keep their original
+harness binding.
 
 For piped input, use `/wait` to let the current work finish or reach an
 approval before sending more lines. End of input waits for replies and
