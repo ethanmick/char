@@ -1,0 +1,21 @@
+[package]
+name = "char-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+char-api.workspace = true
+char-core.workspace = true
+char-storage-sqlite.workspace = true
+char-codex.workspace = true
+char-scripted = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+
+[features]
+scripted = ["dep:char-scripted"]

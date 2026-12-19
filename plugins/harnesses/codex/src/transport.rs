@@ -26,7 +26,22 @@ fn disconnected() -> Failure {
 
 impl Server {
     pub fn start(cwd: &Path) -> Result<Self> {
-        let mut child = Command::new("codex")
+        let mut command = Command::new("codex");
+        // Finder launches apps with a minimal PATH. Extend it only for this child.
+        #[cfg(target_os = "macos")]
+        if let Some(home) = std::env::var_os("HOME") {
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            let paths = std::env::split_paths(&path).chain([
+                Path::new(&home).join(".local/bin"),
+                Path::new(&home).join(".cargo/bin"),
+                "/opt/homebrew/bin".into(),
+                "/usr/local/bin".into(),
+            ]);
+            if let Ok(path) = std::env::join_paths(paths) {
+                command.env("PATH", path);
+            }
+        }
+        let mut child = command
             .args(["app-server", "--listen", "stdio://"])
             .current_dir(cwd)
             .env_remove("OPENAI_API_KEY")

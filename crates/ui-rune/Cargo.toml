@@ -1,0 +1,15 @@
+[package]
+name = "char-ui-rune"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+char-api.workspace = true
+char-chat.workspace = true
+rune = { git = "https://github.com/anomalyco/rune", rev = "82d76081efb52fc9091fcfa4eafec70ff7c6366f" }
+rune-kit-core = { git = "https://github.com/anomalyco/rune", rev = "82d76081efb52fc9091fcfa4eafec70ff7c6366f", features = ["markdown"] }

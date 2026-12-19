@@ -1,16 +1,37 @@
 # Char
 
 Char is a Rust workspace for a headless agent runtime and replaceable clients.
-The CLI uses the installed **Codex CLI with ChatGPT sign-in** by default.
+Both clients use the installed **Codex CLI with ChatGPT sign-in** by default.
 
 ## Run Char
 
 Install stable Rust, a C compiler for bundled SQLite and the Codex CLI. Use
 `codex login status` to check the active account. If needed, run `codex login`
-and choose ChatGPT. Start Char from the repository root with `cargo run`.
+and choose ChatGPT.
+
+### Desktop
+
+Run `cargo run -p char-desktop` in the repository. To build a local macOS app
+with Xcode installed, run `./scripts/bundle-macos` and then `open target/Char.app`.
+The bundle is signed locally. The first build fetches a pinned Rune revision.
+
+- Type immediately. Return sends, Shift+Return adds a line, and a follow-up during a reply steers it. Use Stop or Esc to interrupt.
+- ⌘N starts a chat in the current folder. ⌘O or the folder control starts a chat in a different folder. Set `CHAR_WORKSPACE` to choose the launch folder explicitly.
+- ⌘B toggles the sidebar and ⌘F searches chat titles. Switching chats keeps other work running. Review pending approvals above the composer.
+- Quit the CLI before opening its profile in the desktop app. If the profile is busy, close the other client and click Retry.
+
+The [desktop entry point](apps/desktop/src/main.rs) connects the [local host](crates/host/src/worker.rs)
+to the [chat workspace](plugins/workspaces/chat/src/lib.rs) through [typed requests and events](crates/api/src/client.rs).
+Only [the Rune renderer](crates/ui-rune/src/lib.rs) uses Rune. A GPUI renderer
+would take the same chat state and event driver, and supply its own window,
+editor, Markdown rendering, input handlers and native dialogs.
+
+### Terminal
+
+Start the CLI from the repository root with `cargo run`.
 An installed `char` or `cargo run --release` uses the same defaults.
 
-Char opens the newest session for your default harness or creates one. Sending
+Char opens the newest session for this folder and your default harness or creates one. Sending
 a message starts Codex in the current folder. It can edit workspace files and
 run commands. Char requests workspace-write access and routes on-request
 approvals to you. It checks ChatGPT authentication before each submission
@@ -31,7 +52,7 @@ never automatically resubmits an interrupted request.
 
 ## Storage
 
-Char uses `~/.char` by default. Set `CHAR_HOME` or pass `--home DIR` to use
+Char uses `~/.char` by default. Set `CHAR_HOME` or pass `--home DIR` to the CLI to use
 another profile. One runtime opens a profile at a time. The local
 `char.sqlite3` database contains plaintext conversations, tool activity,
 drafts, event IDs and harness checkpoints. Keep it private.
@@ -45,8 +66,7 @@ reconstruct a deleted native thread.
 ## Offline development
 
 `cargo test --workspace` uses temporary profiles, an injected scripted harness
-and a stub App Server. It requires no sign-in or model calls. The default
-Char executable excludes the scripted harness.
+and a stub App Server. It requires no sign-in or model calls. Both default executables exclude the scripted harness.
 
 To test manually, `cargo run --features scripted` adds the `/scripted` command.
 Use it before sending any test messages. For an entirely offline profile,
@@ -57,6 +77,9 @@ profile=$(mktemp -d)
 echo '{"default_harness":"local.scripted#harness","tick_ms":65}' > "$profile/config.json"
 cargo run --features scripted -- --home "$profile"
 ```
+
+To exercise the same offline profile in a window after quitting the CLI,
+run `CHAR_HOME="$profile" cargo run -p char-desktop --features scripted`.
 
 Try `slow` to steer a simulated response or `permission` to review a simulated
 request. The default harness setting is `local.codex#harness`. The interactive

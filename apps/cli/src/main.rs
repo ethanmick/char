@@ -4,10 +4,10 @@ use char_api::{
     Activity, Change, Command, Failure, Input, Kind, Result, Session, SessionId, Update,
 };
 use char_core::Runtime;
+use char_host::{Config, name, report};
 use char_storage_sqlite::Sqlite;
-use serde::Deserialize;
 use std::{
-    env, fs,
+    env,
     io::{self, BufRead, IsTerminal, Write},
     path::{Path, PathBuf},
     process::ExitCode,
@@ -30,69 +30,11 @@ Use /list to find an existing conversation.
 /details          Show the last error report
 /quit             Exit Char";
 
-#[derive(Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct Config {
-    default_harness: String,
-    tick_ms: u64,
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            default_harness: char_codex::ID.into(),
-            tick_ms: 65,
-        }
-    }
-}
-
-fn config(home: &Path) -> Result<Config> {
-    let path = home.join("config.json");
-    let cfg: Config = match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| {
-            Failure::new(
-                "config.parse",
-                "Check config.json for invalid settings.",
-                format!(
-                    "{:?} at line {}, column {}",
-                    e.classify(),
-                    e.line(),
-                    e.column()
-                ),
-            )
-        })?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Config::default(),
-        Err(e) => {
-            return Err(Failure::new(
-                "config.read",
-                "Char couldn’t read config.json. Check its permissions.",
-                e,
-            ));
-        }
-    };
-    if !(1..=1000).contains(&cfg.tick_ms) {
-        return Err(Failure::new(
-            "config.tick",
-            "Set tick_ms in config.json between 1 and 1000.",
-            "interval outside supported range",
-        ));
-    }
-    Ok(cfg)
-}
-
 struct App {
     runtime: Runtime<Sqlite>,
     id: SessionId,
     config: Config,
     details: String,
-}
-
-fn name(harness: &str) -> &'static str {
-    match harness {
-        char_codex::ID => "Codex",
-        "local.scripted#harness" => "Scripted",
-        _ => "Assistant",
-    }
 }
 
 fn label(kind: Kind, harness: &str) -> &'static str {
@@ -115,15 +57,6 @@ fn status(activity: Activity) -> &'static str {
         Activity::AwaitingApproval => "Needs approval",
         Activity::Interrupted => "Interrupted",
     }
-}
-
-fn report(error: &Failure) -> String {
-    format!(
-        "Char {}\nOperation: {}\nCondition: {}",
-        env!("CARGO_PKG_VERSION"),
-        error.site,
-        error.condition
-    )
 }
 
 fn io_failure(e: io::Error) -> Failure {
@@ -205,25 +138,15 @@ enum Action {
 
 impl App {
     fn open(home: &Path) -> Result<Self> {
-        let mut dir = fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            dir.mode(0o700);
-        }
-        dir.recursive(true).create(home).map_err(|e| {
-            Failure::new("profile.create", "Choose a writable folder with --home.", e)
-        })?;
-        let config = config(home)?;
-        let mut runtime = Runtime::new(Sqlite::open(&home.join("char.sqlite3"))?);
-        runtime.register(char_codex::Codex)?;
-        #[cfg(any(test, feature = "scripted"))]
+        let (mut runtime, config) = char_host::open(home)?;
+        #[cfg(all(test, not(feature = "scripted")))]
         runtime.register(char_scripted::Scripted)?;
-        let id = match runtime
-            .sessions()?
-            .into_iter()
-            .find(|s| s.harness == config.default_harness)
-        {
+        let id = match runtime.sessions()?.into_iter().find(|s| {
+            s.harness == config.default_harness
+                && s.workspace
+                    .as_ref()
+                    .is_none_or(|p| Some(p) == env::current_dir().ok().as_ref())
+        }) {
             Some(s) => s.id,
             None => runtime.create(&config.default_harness, "First session")?.id,
         };
@@ -243,12 +166,26 @@ impl App {
         self.runtime.session(self.id)
     }
 
+    fn dispatch(&mut self, command: Command) -> Result<Action> {
+        if matches!(command, Command::Submit(_))
+            && let Some(path) = self.current()?.workspace
+            && env::current_dir().ok().as_ref() != Some(&path)
+        {
+            return Err(Failure::new(
+                "cli.workspace",
+                "Reopen Char in this session’s original folder or use /new here.",
+                format!("outside {}", path.display()),
+            ));
+        }
+        self.runtime.dispatch(self.id, command).map(Action::Changed)
+    }
+
     fn message(&mut self, text: &str) -> Result<Action> {
         let command = match self.current()?.activity {
             Activity::Running | Activity::AwaitingApproval => Command::Steer(text.into()),
             _ => Command::Submit(Input::Message(text.into())),
         };
-        self.runtime.dispatch(self.id, command).map(Action::Changed)
+        self.dispatch(command)
     }
 
     fn command(&mut self, line: &str) -> Result<Action> {
@@ -320,7 +257,7 @@ impl App {
             }
             _ => return self.message(line),
         };
-        self.runtime.dispatch(self.id, cmd).map(Action::Changed)
+        self.dispatch(cmd)
     }
 
     fn wait(&mut self) -> Result<()> {
@@ -434,9 +371,7 @@ fn help() -> String {
 }
 
 fn run() -> Result<ExitCode> {
-    let mut home = env::var_os("CHAR_HOME")
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".char")));
+    let mut home = char_host::home();
     let mut args = env::args_os().skip(1);
     while let Some(arg) = args.next() {
         match arg.to_str() {

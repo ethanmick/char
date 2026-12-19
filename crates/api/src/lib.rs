@@ -1,4 +1,5 @@
 //! Values shared by the runtime, clients and plugins. No wire or storage format.
+pub mod client;
 use std::fmt;
 
 pub type SessionId = i64;
@@ -41,6 +42,8 @@ pub enum Activity {
 pub struct Session {
     pub id: SessionId,
     pub title: String,
+    pub workspace: Option<std::path::PathBuf>,
+    pub preview: Option<String>,
     pub harness: String,
     pub activity: Activity,
     pub revision: i64,

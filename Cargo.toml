@@ -1,5 +1,5 @@
 [workspace]
-members = ["apps/cli", "crates/*", "plugins/harnesses/*"]
+members = ["apps/*", "crates/*", "plugins/harnesses/*", "plugins/workspaces/*"]
 default-members = ["apps/cli"]
 resolver = "3"
 
@@ -15,9 +15,15 @@ char-core = { path = "crates/core" }
 char-storage-sqlite = { path = "crates/storage-sqlite" }
 char-scripted = { path = "plugins/harnesses/scripted" }
 char-codex = { path = "plugins/harnesses/codex" }
+char-host = { path = "crates/host" }
+char-chat = { path = "plugins/workspaces/chat" }
+char-ui-rune = { path = "crates/ui-rune" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+[profile.dev]
+debug = 1

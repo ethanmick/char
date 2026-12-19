@@ -1,5 +1,5 @@
 //! Offline harness. One poll yields at most one chunk, independent of wall time.
-use char_api::{Capabilities, Failure, Input, Result, SessionId};
+use char_api::{Capabilities, Failure, Input, Result, Session};
 use char_core::{Archive, Harness, Output, Run};
 use std::collections::VecDeque;
 
@@ -21,7 +21,7 @@ impl Harness for Scripted {
         }
     }
 
-    fn prepare(&self, _: SessionId, input: &Input, saved: Option<Archive>) -> Result<Box<dyn Run>> {
+    fn prepare(&self, _: &Session, input: &Input, saved: Option<Archive>) -> Result<Box<dyn Run>> {
         let count = match saved {
             None => 0,
             Some(a) if a.format == FORMAT && a.bytes.len() == 8 => {

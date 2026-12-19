@@ -1,0 +1,176 @@
+//! The only crate that owns Rune types, native windows and widgets.
+mod view;
+use char_api::{Change, Failure, Kind, Result};
+use char_chat::{Chat, Driver, Event, ThreadDisplay};
+use rune::{AppSpec, FileDialogOptions, Key, KeyEvent, TextEdit, Tx};
+use std::{cell::Cell, thread, time::Duration};
+
+type Start = fn() -> Result<(Chat, Driver)>;
+
+#[derive(Default)]
+struct Window {
+    chat: Chat,
+    input: TextEdit,
+    search: TextEdit,
+    narrow: Cell<bool>,
+    hidden: bool,
+    drawer: bool,
+    details: bool,
+    copied: Option<i64>,
+    worker: Option<thread::JoinHandle<()>>,
+    start: Option<Start>,
+    handle: Option<rune::AppHandle<Window>>,
+}
+
+impl Window {
+    fn connect(&mut self) {
+        let (Some(start), Some(handle)) = (self.start, self.handle.clone()) else {
+            return;
+        };
+        self.details = false;
+        match start() {
+            Ok((chat, driver)) => {
+                self.input = TextEdit::new(chat.draft.clone());
+                self.input.focused = true;
+                self.chat = chat;
+                self.worker = Some(thread::spawn(move || {
+                    driver(Box::new(move |event| {
+                        handle.update(move |w, tx| w.receive(event, tx));
+                    }))
+                }));
+            }
+            Err(e) => self.chat.global = Some(e),
+        }
+    }
+
+    fn retry(&mut self, tx: &mut Tx) {
+        self.connect();
+        if self.chat.current().is_some() {
+            tx.focus("input", false);
+        }
+    }
+
+    fn receive(&mut self, event: Event, tx: &mut Tx) {
+        let opened = matches!(event, Event::Open { .. });
+        let sent = matches!(&event,Event::Updated{session,change:Change::Added(Kind::User|Kind::Steering,_),..} if Some(session.id)==self.chat.selected);
+        self.chat.apply(event);
+        if opened || self.input.text.as_str() != self.chat.draft {
+            self.input = TextEdit::new(self.chat.draft.clone());
+        }
+        if opened {
+            self.drawer = false;
+            self.details = false;
+            self.copied = None;
+            self.search = TextEdit::new("");
+            tx.instant();
+        }
+        if opened || sent {
+            tx.focus("input", false);
+            tx.scroll_to_bottom("timeline");
+        }
+    }
+
+    fn new_chat(&mut self, tx: &mut Tx) {
+        self.chat.new_chat(self.chat.folder.clone());
+        tx.focus("input", false);
+    }
+
+    fn folder(&mut self, tx: &mut Tx) {
+        tx.open_folder(
+            FileDialogOptions {
+                title: "New chat in folder".into(),
+                ..Default::default()
+            },
+            |w: &mut Window, result, tx| {
+                match result {
+                    Ok(Some(path)) => w.chat.new_chat(path.canonicalize().unwrap_or(path)),
+                    Ok(None) => {}
+                    Err(e) => {
+                        w.chat.global = Some(Failure::new(
+                            "desktop.folder",
+                            "Couldn’t open that folder. Try another folder.",
+                            format!("folder picker failed: {e:?}"),
+                        ))
+                    }
+                }
+                tx.focus("input", false);
+            },
+        );
+    }
+
+    fn send(&mut self, tx: &mut Tx) {
+        self.details = false;
+        self.chat.send();
+        tx.focus("input", false);
+    }
+
+    fn toggle(&mut self, tx: &mut Tx) {
+        if self.narrow.get() {
+            self.drawer = !self.drawer
+        } else {
+            self.hidden = !self.hidden
+        }
+        tx.instant();
+    }
+
+    fn key(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.chat.current().is_none() && !matches!(e.key, Key::Command('q' | 'w') | Key::Escape)
+        {
+            return false;
+        }
+        match e.key {
+            Key::Command('n') => self.new_chat(tx),
+            Key::Command('o') => self.folder(tx),
+            Key::Command('b') => self.toggle(tx),
+            Key::Command('f') => {
+                self.hidden = false;
+                self.drawer = self.narrow.get();
+                tx.focus("search", false);
+            }
+            Key::Command('q') | Key::Command('w') => tx.quit(),
+            Key::Escape if self.details => self.details = false,
+            Key::Escape if self.drawer => self.drawer = false,
+            Key::Escape if !self.search.text.is_empty() => {
+                self.search = TextEdit::new("");
+                tx.focus("input", false);
+            }
+            Key::Escape if self.chat.current().is_some_and(|t| t.busy()) => self.chat.stop(),
+            _ => return false,
+        }
+        true
+    }
+}
+
+pub fn run(start: Start) {
+    let spec = AppSpec {
+        min_size: Some((580., 440.)),
+        on_key: Some(Window::key),
+        ..AppSpec::new("Char", (1100., 760.), Window::default, view::render)
+    };
+    let app = rune::App::new(spec);
+    let mut state = Window {
+        start: Some(start),
+        handle: Some(app.handle()),
+        ..Window::default()
+    };
+    state.connect();
+    let handle = app.handle();
+    app.with_state(state)
+        .chrome(rune::Chrome {
+            full_size_content: true,
+            traffic_lights: Some((14., 19.)),
+            drag_regions: true,
+        })
+        .on_ready(move |_| handle.update(|_, tx| tx.focus("input", false)))
+        .on_quit_cleanup(Duration::from_secs(3), |s, cleanup, _| {
+            s.chat.disconnect();
+            let worker = s.worker.take();
+            thread::spawn(move || {
+                if let Some(handle) = worker {
+                    let _ = handle.join();
+                }
+                cleanup.finish();
+            });
+        })
+        .run();
+}

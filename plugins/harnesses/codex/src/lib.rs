@@ -2,7 +2,7 @@
 //! short-lived App Server and checks the signed-in account before starting work.
 mod transport;
 
-use char_api::{Capabilities, Failure, Input, Result, SessionId};
+use char_api::{Capabilities, Failure, Input, Result, Session};
 use char_core::{Archive, Harness, Output, Run};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -22,6 +22,15 @@ struct Binding {
     cwd: PathBuf,
     user: String,
     thread: String,
+}
+
+pub fn workspace(saved: &Archive) -> Option<PathBuf> {
+    if saved.format != FORMAT {
+        return None;
+    }
+    serde_json::from_slice::<Binding>(&saved.bytes)
+        .ok()
+        .map(|b| b.cwd)
 }
 
 fn invalid(field: &str) -> Failure {
@@ -72,7 +81,12 @@ impl Harness for Codex {
         }
     }
 
-    fn prepare(&self, _: SessionId, input: &Input, saved: Option<Archive>) -> Result<Box<dyn Run>> {
+    fn prepare(
+        &self,
+        session: &Session,
+        input: &Input,
+        saved: Option<Archive>,
+    ) -> Result<Box<dyn Run>> {
         let binding = match saved {
             None => None,
             Some(a) if a.format == FORMAT => Some(
@@ -81,7 +95,11 @@ impl Harness for Codex {
             ),
             Some(_) => return Err(invalid("unknown Codex archive format")),
         };
-        let cwd = std::env::current_dir()
+        let cwd = session
+            .workspace
+            .clone()
+            .map(Ok)
+            .unwrap_or_else(std::env::current_dir)
             .map_err(|e| Failure::new("codex.cwd", "Reopen Char in the project directory.", e))?;
         if binding.as_ref().is_some_and(|b| b.cwd != cwd) {
             return Err(Failure::new(

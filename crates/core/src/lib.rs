@@ -26,7 +26,12 @@ pub enum Write<'a> {
 }
 
 pub trait Storage {
-    fn create(&mut self, harness: &str, title: &str) -> Result<Session>;
+    fn create_in(
+        &mut self,
+        harness: &str,
+        title: &str,
+        folder: Option<&std::path::Path>,
+    ) -> Result<Session>;
     fn sessions(&self) -> Result<Vec<Session>>;
     fn session(&self, id: SessionId) -> Result<Session>;
     fn draft(&self, id: SessionId) -> Result<String>;
@@ -43,7 +48,7 @@ pub trait Harness: Send {
     /// Prepare a run without dispatching work until the first poll.
     fn prepare(
         &self,
-        session: SessionId,
+        session: &Session,
         input: &Input,
         archive: Option<Archive>,
     ) -> Result<Box<dyn Run>>;
@@ -123,9 +128,18 @@ impl<S: Storage> Runtime<S> {
     }
 
     pub fn create(&mut self, harness: &str, title: &str) -> Result<Session> {
+        self.create_in(harness, title, std::env::current_dir().ok().as_deref())
+    }
+
+    pub fn create_in(
+        &mut self,
+        harness: &str,
+        title: &str,
+        folder: Option<&std::path::Path>,
+    ) -> Result<Session> {
         self.harness(harness)?;
         nonempty(title)?;
-        self.store.create(harness, title)
+        self.store.create_in(harness, title, folder)
     }
 
     pub fn sessions(&self) -> Result<Vec<Session>> {
@@ -178,7 +192,7 @@ impl<S: Storage> Runtime<S> {
                 if archive.is_some() && !harness.capabilities().resume {
                     return Err(invalid("resume unsupported"));
                 }
-                let run = harness.prepare(id, &input, archive)?;
+                let run = harness.prepare(&session, &input, archive)?;
                 let revision = self
                     .store
                     .write(id, Activity::Running, Write::Begin(&input))?;

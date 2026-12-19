@@ -1,0 +1,18 @@
+#!/bin/zsh
+# Local development bundle, signed ad hoc for this Mac.
+set -euo pipefail
+cd "${0:A:h:h}"
+cargo build --locked --release -p char-desktop
+target_dir=$(cargo metadata --no-deps --format-version=1 | /usr/bin/plutil -extract target_directory raw -o - -)
+app="$target_dir/Char.app"
+base="$app/Contents"
+mkdir -p "$base/MacOS" "$base/Resources"
+cp "$target_dir/release/char-desktop" "$base/MacOS/Char.next"
+mv -f "$base/MacOS/Char.next" "$base/MacOS/Char"
+cp apps/desktop/Info.plist "$base/Info.plist"
+xcrun actool apps/desktop/Char.icon --compile "$base/Resources" --platform macosx \
+  --minimum-deployment-target 13.0 --app-icon Char --include-all-app-icons \
+  --output-partial-info-plist "$target_dir/icon.plist"
+codesign --force --sign - "$app"
+codesign --verify --strict "$app"
+echo "$app"

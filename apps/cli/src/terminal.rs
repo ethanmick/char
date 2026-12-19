@@ -158,7 +158,7 @@ impl View {
                         "This harness is unavailable. Use /new to start a conversation.",
                         width,
                     ));
-                } else if session.harness == char_codex::ID {
+                } else if name(&session.harness) == "Codex" {
                     let cwd = env::current_dir().map_err(io_failure)?;
                     lines.extend(wrap(&format!("Working in {}\n\nSend a message to use your ChatGPT sign-in. Codex can edit this workspace.",cwd.display()),width));
                 } else {

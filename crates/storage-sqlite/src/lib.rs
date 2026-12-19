@@ -42,6 +42,8 @@ fn session(row: &Row<'_>) -> rusqlite::Result<Session> {
         title: row.get(2)?,
         activity,
         revision: row.get(4)?,
+        workspace: row.get::<_, Option<String>>(5)?.map(Into::into),
+        preview: row.get(6)?,
     })
 }
 
@@ -99,7 +101,7 @@ impl Sqlite {
             0 => tx
                 .execute_batch(include_str!("../migrations/001.sql"))
                 .map_err(database("sqlite.migrate.001"))?,
-            1 => {}
+            1 | 2 => {}
             _ => {
                 return Err(Failure::new(
                     "sqlite.version",
@@ -107,6 +109,10 @@ impl Sqlite {
                     format!("unsupported schema {version}"),
                 ));
             }
+        }
+        if version < 2 {
+            tx.execute_batch(include_str!("../migrations/002.sql"))
+                .map_err(database("sqlite.migrate.002"))?;
         }
         tx.execute_batch("
             INSERT INTO items(session,kind,body)
@@ -117,6 +123,23 @@ impl Sqlite {
         ").map_err(database("sqlite.recover"))?;
         tx.commit().map_err(database("sqlite.initialize"))?;
         Ok(Self { db, _lock: lock })
+    }
+
+    pub fn bind_workspace(&mut self, id: SessionId, folder: &Path) -> Result<()> {
+        let path = folder.to_str().ok_or_else(|| {
+            Failure::new(
+                "sqlite.folder",
+                "Choose another folder.",
+                "non-UTF8 workspace",
+            )
+        })?;
+        self.db
+            .execute(
+                "UPDATE sessions SET workspace=?2 WHERE id=?1 AND workspace IS NULL",
+                params![id, path],
+            )
+            .map_err(database("sqlite.bind_workspace"))?;
+        Ok(())
     }
 
     fn commit(
@@ -220,13 +243,33 @@ impl Sqlite {
 }
 
 impl Storage for Sqlite {
-    fn create(&mut self, harness: &str, title: &str) -> Result<Session> {
-        self.db.query_row("INSERT INTO sessions(harness,title) VALUES (?1,?2) RETURNING id,harness,title,activity,revision", [harness,title], session).map_err(database("sqlite.create"))
+    fn create_in(&mut self, harness: &str, title: &str, folder: Option<&Path>) -> Result<Session> {
+        let path = folder
+            .map(|p| {
+                p.to_str().ok_or_else(|| {
+                    Failure::new(
+                        "sqlite.folder",
+                        "Choose a folder with a readable name.",
+                        "non-UTF8 path",
+                    )
+                })
+            })
+            .transpose()?;
+        self.db
+            .query_row(
+                "INSERT INTO sessions(harness,title,workspace) VALUES (?1,?2,?3)
+            RETURNING id,harness,title,activity,revision,workspace, NULL",
+                params![harness, title, path],
+                session,
+            )
+            .map_err(database("sqlite.create"))
     }
     fn sessions(&self) -> Result<Vec<Session>> {
         let mut stmt = self
             .db
-            .prepare("SELECT id,harness,title,activity,revision FROM sessions ORDER BY id DESC")
+            .prepare("SELECT id,harness,title,activity,revision,workspace,
+            COALESCE((SELECT substr(body,1,100) FROM items WHERE session=sessions.id AND kind IN ('user','event') ORDER BY id LIMIT 1), CASE WHEN draft!='' THEN 'Draft · ' || substr(draft,1,64) END)
+            FROM sessions ORDER BY id DESC")
             .map_err(database("sqlite.list"))?;
         stmt.query_map([], session)
             .map_err(database("sqlite.list"))?
@@ -236,7 +279,9 @@ impl Storage for Sqlite {
     fn session(&self, id: SessionId) -> Result<Session> {
         self.db
             .query_row(
-                "SELECT id,harness,title,activity,revision FROM sessions WHERE id=?1",
+                "SELECT id,harness,title,activity,revision,workspace,
+            COALESCE((SELECT substr(body,1,100) FROM items WHERE session=sessions.id AND kind IN ('user','event') ORDER BY id LIMIT 1), CASE WHEN draft!='' THEN 'Draft · ' || substr(draft,1,64) END)
+            FROM sessions WHERE id=?1",
                 [id],
                 session,
             )
@@ -324,7 +369,7 @@ mod tests {
     fn failed_archive_writes_do_not_mark_work_complete() -> Result<()> {
         let dir = tempfile::tempdir().unwrap();
         let mut db = Sqlite::open(&dir.path().join("test.sqlite3"))?;
-        let id = db.create("harness", "session")?.id;
+        let id = db.create_in("harness", "session", None)?.id;
         let input = Input::Message("do something".into());
         let rev = db.write(id, Activity::Running, Write::Begin(&input))?;
         db.db
