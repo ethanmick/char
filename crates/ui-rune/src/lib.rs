@@ -55,9 +55,14 @@ impl Window {
     }
 
     fn receive(&mut self, event: Event, tx: &mut Tx) {
-        let opened = matches!(event, Event::Open { .. });
+        let opening = if let Event::Open(id, _) = &event {
+            Some(*id)
+        } else {
+            None
+        };
         let sent = matches!(&event,Event::Changed(runtime,session,Some(Change::Added(Kind::User|Kind::Steering,_)),_) if self.chat.selected.is_some_and(|id|id.runtime==*runtime&&id.session==session.id));
         self.chat.apply(event);
+        let opened = opening.is_some() && opening == self.chat.selected;
         if opened || self.input.text.as_str() != self.chat.draft {
             self.input = TextEdit::new(self.chat.draft.clone());
         }
@@ -84,6 +89,13 @@ impl Window {
             tx.instant();
             return;
         }
+        if !self.chat.online() {
+            return;
+        }
+        if self.chat.folder.as_os_str().is_empty() {
+            self.local_folder(tx);
+            return;
+        }
         self.chat.new_chat(self.chat.folder.clone());
         tx.focus("input", false);
     }
@@ -93,7 +105,7 @@ impl Window {
             if !self.choosing {
                 self.new_chat(tx);
             }
-        } else {
+        } else if self.chat.online() {
             self.local_folder(tx);
         }
     }
@@ -124,6 +136,9 @@ impl Window {
     fn send(&mut self, tx: &mut Tx) {
         self.details = false;
         self.chat.send();
+        if self.input.text.as_str() != self.chat.draft {
+            self.input = TextEdit::new(self.chat.draft.clone());
+        }
         tx.focus("input", false);
     }
 

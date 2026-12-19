@@ -64,7 +64,6 @@ pub fn bridge(home: &Path) -> Result<()> {
     Ok(())
 }
 pub struct Listener {
-    path: PathBuf,
     alive: Arc<()>,
     thread: Option<thread::JoinHandle<()>>,
 }
@@ -74,7 +73,6 @@ impl Drop for Listener {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
-        let _ = fs::remove_file(&self.path);
     }
 }
 impl Owner {
@@ -113,28 +111,64 @@ impl Owner {
         let alive = Arc::new(());
         let weak = Arc::downgrade(&alive);
         let thread = thread::spawn(move || {
-            while weak.strong_count() > 0 {
-                match listener.accept() {
-                    Ok((socket, _)) => {
-                        let handle = handle.clone();
-                        thread::spawn(move || {
-                            let _ = char_rpc::serve(socket, || handle.restricted());
-                        });
-                    }
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(30))
-                    }
-                    Err(_) => break,
-                }
-            }
+            listen(
+                || weak.strong_count() > 0 && handle.alive.strong_count() > 0,
+                || {
+                    let (socket, _) = listener.accept()?;
+                    let handle = handle.clone();
+                    thread::Builder::new().spawn(move || {
+                        let _ = char_rpc::serve(socket, || handle.restricted());
+                    })?;
+                    Ok(())
+                },
+                |error| handle.warn(error),
+            );
+            // Unlink while the bound listener still exists, including when a
+            // failed embedded owner is waiting for the window to close.
+            let _ = fs::remove_file(&path);
         });
         Ok(Listener {
-            path,
             alive,
             thread: Some(thread),
         })
     }
 }
+// Keep polling even after resource exhaustion. Bound the retry rate and
+// report a persistent failure once per outage, including to a headless owner.
+fn listen(
+    mut alive: impl FnMut() -> bool,
+    mut accept: impl FnMut() -> io::Result<()>,
+    mut warn: impl FnMut(Failure),
+) {
+    let mut failures = 0u32;
+    while alive() {
+        match accept() {
+            Ok(()) => failures = 0,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                failures = 0;
+                thread::sleep(Duration::from_millis(30));
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                failures = failures.saturating_add(1);
+                if failures == 1 {
+                    eprintln!("Char sharing: accept failed ({e}). Retrying.");
+                }
+                if failures == 3 {
+                    let error = Failure::new(
+                        "server.accept",
+                        "Char can’t accept new connections. It will keep retrying. If this continues, restart sharing after active work finishes.",
+                        e,
+                    );
+                    eprintln!("{error}\n{}", report(&error));
+                    warn(error);
+                }
+                thread::sleep(Duration::from_millis(50 * failures.min(10) as u64));
+            }
+        }
+    }
+}
+
 /// Drop the listener before releasing the profile lock.
 pub struct Local {
     pub home: PathBuf,
@@ -169,12 +203,16 @@ pub fn embed(
     share: bool,
 ) -> Result<Local> {
     let sharing = share || cfg.share;
-    let paths = if sharing {
-        cfg.shared_folders(folder)
+    // Only an explicit interactive --share can opt into using the launch folder.
+    let launch = [folder.to_path_buf()];
+    let paths: &[PathBuf] = if !sharing {
+        &[]
+    } else if share && cfg.workspaces.is_empty() {
+        &launch
     } else {
-        vec![]
+        cfg.shared_folders()?
     };
-    let owner = Owner::start(runtime, &cfg, &paths)?;
+    let owner = Owner::start(runtime, &cfg, paths)?;
     let listener = sharing.then(|| owner.share(home)).transpose()?;
     Ok(Local {
         home: home.into(),
@@ -185,10 +223,36 @@ pub fn embed(
         owner: Some(owner),
     })
 }
-pub fn serve(home: &Path, folder: &Path) -> Result<()> {
+pub fn serve(home: &Path) -> Result<()> {
     let (runtime, cfg) = open(home)?;
-    let owner = Owner::start(runtime, &cfg, &cfg.shared_folders(folder))?;
+    let owner = Owner::start(runtime, &cfg, cfg.shared_folders()?)?;
     let _listener = owner.share(home)?;
     eprintln!("Serving Char profile {}", owner.handle.runtime);
     owner.wait()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn accept_retries_and_reports_a_persistent_error() {
+        let accepted = std::cell::Cell::new(false);
+        let mut attempts = 0;
+        let mut warnings = vec![];
+        listen(
+            || !accepted.get(),
+            || {
+                attempts += 1;
+                if attempts <= 4 {
+                    return Err(io::Error::other("descriptor limit"));
+                }
+                accepted.set(true);
+                Ok(())
+            },
+            |e| warnings.push(e),
+        );
+        assert!(accepted.get());
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].site, "server.accept");
+    }
 }

@@ -144,7 +144,20 @@ fn sidebar(w: &Window, t: &Theme, width: f32) -> El {
                         .truncate(),
                 );
             if !host.online {
-                group = if host.error.is_some() {
+                group = if w.chat.stopped_owner(runtime) {
+                    group.child(
+                        t.button("local-stopped", "Show why local work stopped")
+                            .help("Show why local work stopped")
+                            .child(label("Stopped · Details", 12., 520., t.accent))
+                            .on_press(move |w: &mut Window| {
+                                if w.chat.selected.is_none_or(|id| id.runtime != runtime) {
+                                    w.chat.show_stopped_owner(runtime);
+                                }
+                                w.drawer = false;
+                                w.details = true;
+                            }),
+                    )
+                } else if host.error.is_some() {
                     group.child(
                         t.button(
                             format!("retry-{index}"),
@@ -188,7 +201,7 @@ fn sidebar(w: &Window, t: &Theme, width: f32) -> El {
                 }
                 list = list.child(button);
             }
-            if index == 0 && w.chat.embedded() {
+            if index == 0 && w.chat.embedded() && host.online {
                 list = list.child(
                     t.button("other-folder", "Choose another folder on this Mac")
                         .px(10.)
@@ -210,7 +223,9 @@ fn sidebar(w: &Window, t: &Theme, width: f32) -> El {
             let id = chat.id;
             let mut title = chat.title();
             if title == "New chat" && chat.session.preview.is_none() {
-                if w.chat.selected == Some(id) && !w.chat.draft.is_empty() {
+                if chat.session.workspace.is_none() {
+                    title = format!("Chat #{}", id.session);
+                } else if w.chat.selected == Some(id) && !w.chat.draft.is_empty() {
                     title = "Draft".into()
                 } else if !chat.busy() {
                     continue;
@@ -289,7 +304,9 @@ fn sidebar(w: &Window, t: &Theme, width: f32) -> El {
         .px(12.)
         .gap(4.)
         .child(row().h(50.).window_drag())
-        .child(
+        .child(if !w.chat.multi() && !w.chat.online() {
+            el().h(36.)
+        } else {
             t.button("new", if w.choosing { "Cancel" } else { "New chat" })
                 .h(36.)
                 .fill(t.raised)
@@ -306,8 +323,8 @@ fn sidebar(w: &Window, t: &Theme, width: f32) -> El {
                 ))
                 .child(spacer())
                 .child(label("⌘N", 12., 440., t.muted))
-                .on_press(Window::new_chat),
-        )
+                .on_press(Window::new_chat)
+        })
         .child(if w.choosing {
             row()
                 .px(10.)
@@ -565,6 +582,17 @@ fn composer(w: &Window, t: &Theme, width: f32) -> El {
     if !w.chat.online() {
         let host = w.chat.host().unwrap();
         let id = host.id;
+        if w.chat.stopped_owner(id) {
+            return row().center().child(
+                label(
+                    "Local work stopped. Reopen Char to check your sessions.",
+                    14.,
+                    480.,
+                    t.muted,
+                )
+                .wrap_anywhere(),
+            );
+        }
         return row()
             .center()
             .gap(12.)
@@ -583,6 +611,12 @@ fn composer(w: &Window, t: &Theme, width: f32) -> El {
                     .child(label("Retry", 13., 540., t.ink))
                     .on_press(move |w: &mut Window| w.chat.retry(id)),
             );
+    }
+    if thread.session.workspace.is_none() {
+        return row().center().child(label(
+            format!("This chat has no folder. To continue, quit Char and run\nchar bind --session {} --workspace /path/to/project", thread.id.session),
+            14., 480., t.muted,
+        ).wrap_anywhere().selectable(true));
     }
     if !thread.available {
         return row().center().child(label(
@@ -775,7 +809,7 @@ pub fn render(w: &Window, cx: &mut Cx<Window>) -> El {
     } else {
         bar = bar.child(spacer());
     }
-    if side == 0. {
+    if side == 0. && (w.chat.multi() || w.chat.online()) {
         bar = bar.child(
             t.icon_button("new-compact", "New chat  ⌘N", &PEN)
                 .on_press(Window::new_chat),

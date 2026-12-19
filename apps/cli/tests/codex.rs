@@ -78,6 +78,11 @@ fn server() {
                         );
                     }
                     "steer" => {}
+                    "partial" => {
+                        emit(json!({"method":"item/agentMessage/delta",
+                            "params":{"threadId":"thread-1","turnId":"t","itemId":"1","delta":"Partial reply"}}));
+                        break;
+                    }
                     "disconnect" => break,
                     _ => finish("Hello"),
                 }
@@ -146,12 +151,26 @@ fn run(dir: &Path, scenario: &str, lines: &str, success: bool) -> (String, Strin
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(lines.as_bytes())
-        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(lines.as_bytes()).unwrap();
+    if scenario == "between-lines" {
+        // Wait for the worker to record both the partial reply and failure,
+        // while the CLI blocks on stdin. The next dispatch must surface both.
+        let db = rusqlite::Connection::open(dir.join("profile/char.sqlite3")).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        loop {
+            let done: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM items WHERE body='Partial reply') AND EXISTS(SELECT 1 FROM sessions WHERE activity='interrupted')",
+                [], |r| r.get(0)).unwrap();
+            if done {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        stdin.write_all(b"/draft note\n").unwrap();
+    }
+    drop(stdin);
     let output = child.wait_with_output().unwrap();
     assert_eq!(output.status.success(), success, "{output:?}");
     let text = format!(
@@ -214,5 +233,11 @@ fn main() {
     run(dir, "", "disconnect\n", false);
     let (text, requests) = run(dir, "", "/history\n", true);
     assert!(requests.is_empty() && text.contains("Hello!") && text.contains("disconnected"));
+    let (text, _) = run(dir, "between-lines", "partial\n", false);
+    assert_eq!(text.matches("Partial reply").count(), 1, "{text}");
+    assert!(
+        text.contains("disconnected") && text.contains("Draft saved."),
+        "{text}"
+    );
     println!("Codex CLI integration passed with simulated App Server");
 }

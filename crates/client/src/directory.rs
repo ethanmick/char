@@ -66,7 +66,13 @@ impl Directory {
         })
     }
     pub fn save(&self, home: &Path) -> Result<()> {
-        fs::create_dir_all(home).map_err(invalid)?;
+        let mut dir = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            dir.mode(0o700);
+        }
+        dir.recursive(true).create(home).map_err(invalid)?;
         let tmp = home.join(format!("hosts-{}.tmp", Uuid::new_v4()));
         fs::write(&tmp, serde_json::to_vec_pretty(self).map_err(invalid)?).map_err(invalid)?;
         fs::rename(tmp, home.join("hosts.json")).map_err(invalid)

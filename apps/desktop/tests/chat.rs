@@ -115,7 +115,7 @@ fn work_continues_offscreen_and_does_not_leak_into_the_active_chat() -> Result<(
     client.chat.send();
     client.until(|c| c.current().unwrap().busy());
     client.chat.stop();
-    client.until(|c| !c.pending && !c.current().unwrap().busy());
+    client.until(|c| !c.pending() && !c.current().unwrap().busy());
     assert_eq!(client.chat.items.last().unwrap().text, "Stopped");
     client.close();
     Ok(())
@@ -185,15 +185,49 @@ fn routing_survives_a_host_restart_and_keeps_equal_ids_separate() -> Result<()> 
     c.chat.create(c.chat.hosts[0].workspaces[0].id);
     c.until(|chat| chat.current().is_some());
     let local_id = c.chat.selected.unwrap();
+    c.chat.edit("permission".into());
+    c.chat.send();
+    c.until(|chat| chat.current().unwrap().session.activity == Activity::AwaitingApproval);
+    // Hold the remote open until after we have answered the local request.
     c.chat.create(c.chat.hosts[1].workspaces[0].id);
-    c.until(|chat| chat.selected != Some(local_id));
-    let remote_id = c.chat.selected.unwrap();
+    c.chat.decide(false);
+    assert!(c.chat.pending());
+    let mut late = None;
+    while late.is_none() || c.chat.current().unwrap().busy() {
+        let event = c.events.recv_timeout(Duration::from_secs(3)).unwrap();
+        if matches!(&event, Event::Open(id, _) if id.runtime == runtime) {
+            late = Some(event);
+        } else {
+            c.chat.apply(event);
+        }
+    }
+    c.chat.apply(late.unwrap());
+    assert_eq!(c.chat.selected, Some(local_id));
+    assert_eq!(c.chat.items.last().unwrap().text, "Read skipped.");
+    let remote_id = c
+        .chat
+        .threads
+        .iter()
+        .find(|t| t.id.runtime == runtime)
+        .unwrap()
+        .id;
+    c.chat.select(remote_id);
+    c.until(|chat| chat.selected == Some(remote_id));
     assert_ne!(local_id, remote_id);
     assert_eq!(local_id.session, remote_id.session);
     c.chat.edit("perm".into());
     c.chat.edit("permission".into());
     c.chat.send();
-    c.until(|chat| chat.current().unwrap().session.activity == Activity::AwaitingApproval);
+    // A pending send on the Mini must not prevent opening another runtime.
+    c.chat.select(local_id);
+    c.until(|chat| chat.selected == Some(local_id));
+    c.until(|chat| {
+        chat.threads
+            .iter()
+            .any(|t| t.id == remote_id && t.session.activity == Activity::AwaitingApproval)
+    });
+    c.chat.select(remote_id);
+    c.until(|chat| chat.selected == Some(remote_id));
     drop(listener);
     drop(remote);
     while c.chat.hosts[1].online {
@@ -202,11 +236,11 @@ fn routing_survives_a_host_restart_and_keeps_equal_ids_separate() -> Result<()> 
     }
     assert!(!c.chat.online());
     c.chat.decide(true);
-    assert!(!c.chat.pending);
+    assert!(!c.chat.pending());
     assert_eq!(c.chat.items.last().unwrap().kind, Kind::Approval);
     c.chat.select(local_id);
     c.until(|chat| chat.selected == Some(local_id));
-    assert!(c.chat.items.is_empty());
+    assert_eq!(c.chat.items.last().unwrap().text, "Read skipped.");
     let remote = launch(mini.path())?;
     let _listener = remote.share(mini.path())?;
     c.chat.retry(runtime);
@@ -218,6 +252,70 @@ fn routing_survives_a_host_restart_and_keeps_equal_ids_separate() -> Result<()> 
         Activity::Interrupted
     );
     assert!(!c.chat.items.iter().any(|item| item.kind == Kind::Decision));
+    // A background owner failure stays discoverable without blocking the Mini.
+    c.chat.apply(Event::Offline(
+        local_id.runtime,
+        char_api::Failure::new("sqlite.commit", "Database unavailable.", "test fault"),
+    ));
+    assert!(
+        c.chat
+            .error()
+            .unwrap()
+            .message
+            .contains("Local work stopped")
+    );
+    c.chat.dismiss();
+    assert!(c.chat.error().is_none());
+    c.chat.show_stopped_owner(local_id.runtime);
+    assert_eq!(c.chat.error().unwrap().site, "sqlite.commit");
+    c.chat.dismiss();
+    c.chat.edit("still connected".into());
+    c.chat.send();
+    c.until(|chat| chat.items.iter().any(|item| item.text == "still connected"));
+    c.close();
+    Ok(())
+}
+
+#[test]
+fn edits_after_send_wait_for_the_accepted_draft_version() -> Result<()> {
+    for wait_for_save in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let mut c = Client::open(home.path(), home.path())?;
+        c.chat.edit("first".into());
+        if wait_for_save {
+            c.until(|c| c.current().unwrap().session.guard.draft == 1);
+        }
+        c.chat.send();
+        assert!(c.chat.draft.is_empty());
+        c.chat.edit("n".into());
+        c.chat.edit("next".into());
+        c.until(|c| !c.pending() && c.current().unwrap().session.guard.draft == 3);
+        assert_eq!(c.chat.draft, "next");
+        assert_eq!(c.chat.items[0].text, "first");
+        c.close();
+        let c = Client::open(home.path(), home.path())?;
+        assert_eq!(c.chat.draft, "next");
+        assert!(!c.chat.conflict());
+        c.close();
+    }
+    Ok(())
+}
+
+#[test]
+fn failed_control_does_not_interrupt_a_save() -> Result<()> {
+    let home = tempfile::tempdir().unwrap();
+    let mut c = Client::open(home.path(), home.path())?;
+    c.chat.stop(); // Idle, so this request will be rejected.
+    c.chat.edit("keep this".into());
+    while c.chat.pending() {
+        c.chat
+            .apply(c.events.recv_timeout(Duration::from_secs(3)).unwrap());
+    }
+    assert!(c.chat.error().is_some());
+    assert!(!c.chat.conflict());
+    c.chat.dismiss();
+    c.until(|c| c.current().unwrap().session.guard.draft == 1);
+    assert_eq!(c.chat.draft, "keep this");
     c.close();
     Ok(())
 }

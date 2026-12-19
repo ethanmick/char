@@ -1,5 +1,5 @@
 //! Toolkit-independent conversation state and actions for the desktop client.
-use char_api::{Activity, Change, Command, Failure, Input, Item, Kind, Session, client::*};
+use char_api::{Activity, Change, Command, Failure, Input, Item, Session, client::*};
 use char_client::routes::{Action, Routes};
 pub use char_client::routes::{Driver, Event};
 use std::{
@@ -39,7 +39,7 @@ impl Host {
                 runtime: self.id,
                 session: session.id,
             },
-            available: self.harnesses.contains(&session.harness),
+            available: session.workspace.is_some() && self.harnesses.contains(&session.harness),
             session,
             harness,
         }
@@ -80,6 +80,15 @@ struct Edit {
     text: String,
     queued: Option<(Guard, Command)>,
 }
+// Only the notice for the accepted revision can acknowledge a control or
+// release edits made after Send. Other clients publish to this stream too.
+#[derive(Default)]
+struct Pending {
+    revision: Option<i64>,
+    sent: Option<String>,
+    next: Option<String>,
+}
+
 #[derive(Default)]
 pub struct Chat {
     routes: Option<Routes>,
@@ -90,9 +99,9 @@ pub struct Chat {
     pub older: bool,
     pub draft: String,
     pub unread: HashSet<SessionRef>,
-    pub pending: bool,
-    pub opening: bool,
-    opening_host: Option<RuntimeId>,
+    pending: HashMap<SessionRef, Pending>,
+    opening: HashSet<RuntimeId>,
+    focus: Option<RuntimeId>,
     errors: HashMap<SessionRef, Failure>,
     pub global: Option<Failure>,
     pub folder: PathBuf,
@@ -100,6 +109,14 @@ pub struct Chat {
     conflicts: HashMap<SessionRef, String>,
     draft_version: i64,
 }
+fn unsaved() -> Failure {
+    Failure::new(
+        "draft.unsaved",
+        "Copy your unsaved edits before reloading the host draft.",
+        "save was interrupted",
+    )
+}
+
 impl Chat {
     pub fn attach(routes: Routes, catalog: Catalog, first: Option<Snapshot>) -> Self {
         let local = routes.local;
@@ -122,6 +139,7 @@ impl Chat {
         };
         chat.apply(Event::Connected(catalog));
         if let Some(s) = first {
+            chat.focus = Some(local);
             chat.apply(Event::Open(
                 SessionRef {
                     runtime: local,
@@ -180,11 +198,26 @@ impl Chat {
             self.open(id.runtime, Action::Select(id));
         }
     }
-    pub fn can_send(&self) -> bool {
+    pub fn pending(&self) -> bool {
+        self.selected
+            .is_some_and(|id| self.pending.contains_key(&id))
+    }
+    pub fn stopped_owner(&self, runtime: RuntimeId) -> bool {
+        self.routes
+            .as_ref()
+            .is_some_and(|r| r.embedded && r.local == runtime)
+            && self.hosts.iter().any(|h| h.id == runtime && !h.online)
+    }
+    fn ready(&self) -> bool {
         self.online()
+            && !self.pending()
+            && self
+                .selected
+                .is_some_and(|id| !self.opening.contains(&id.runtime))
+    }
+    pub fn can_send(&self) -> bool {
+        self.ready()
             && !self.conflict()
-            && !self.opening
-            && !self.pending
             && !self.draft.trim().is_empty()
             && self
                 .current()
@@ -201,13 +234,28 @@ impl Chat {
         true
     }
     fn open(&mut self, runtime: RuntimeId, action: Action) {
-        if !self.opening
-            && !self.pending
+        if !self.opening.contains(&runtime)
+            && !self.pending.keys().any(|id| id.runtime == runtime)
             && self.hosts.iter().any(|h| h.id == runtime && h.online)
             && self.post(runtime, action)
         {
-            self.opening = true;
-            self.opening_host = Some(runtime);
+            self.opening.insert(runtime);
+            self.focus = Some(runtime);
+        }
+    }
+    pub fn show_stopped_owner(&mut self, runtime: RuntimeId) {
+        if self.stopped_owner(runtime)
+            && let Some(mut e) = self
+                .hosts
+                .iter()
+                .find(|h| h.id == runtime)
+                .and_then(|h| h.error.clone())
+        {
+            e.message = format!(
+                "Local work stopped. {} Reopen Char to check your sessions.",
+                e.message
+            );
+            self.global = Some(e);
         }
     }
     pub fn retry(&mut self, runtime: RuntimeId) {
@@ -219,6 +267,8 @@ impl Chat {
     pub fn select(&mut self, id: SessionRef) {
         if self.selected != Some(id) {
             self.open(id.runtime, Action::Select(id));
+        } else if !self.opening.contains(&id.runtime) {
+            self.focus = None;
         }
     }
     pub fn new_chat(&mut self, folder: PathBuf) {
@@ -240,20 +290,27 @@ impl Chat {
     }
     pub fn edit(&mut self, text: String) {
         let Some(id) = self.selected else { return };
+        if !self.opening.contains(&id.runtime) {
+            self.focus = None;
+        }
         self.draft = text.clone();
+        if let Some(send) = self.pending.get_mut(&id).filter(|p| p.sent.is_some()) {
+            send.next = Some(text);
+            return;
+        }
         if let Some(local) = self.conflicts.get_mut(&id) {
             *local = text;
             return;
         }
         if let Some(edit) = self.edits.get_mut(&id) {
-            if edit.queued.take().is_some() {
-                self.pending = false;
-            }
             edit.text = text;
             return;
         }
+        self.save(id, self.draft_version, text);
+    }
+    fn save(&mut self, id: SessionRef, version: i64, text: String) {
         let guard = Guard {
-            draft: self.draft_version,
+            draft: version,
             ..Default::default()
         };
         self.edits.insert(
@@ -285,10 +342,17 @@ impl Chat {
         self.errors.remove(&id);
         if let Some(edit) = self.edits.get_mut(&id) {
             edit.queued = Some((guard, cmd));
-            self.pending = true;
-        } else {
-            self.pending = self.post(id.runtime, Action::Run(id, guard, cmd));
+        } else if !self.post(id.runtime, Action::Run(id, guard, cmd)) {
+            return;
         }
+        self.focus = None;
+        self.pending.insert(
+            id,
+            Pending {
+                sent: Some(std::mem::take(&mut self.draft)),
+                ..Default::default()
+            },
+        );
     }
     pub fn stop(&mut self) {
         self.control(Command::Stop)
@@ -297,27 +361,48 @@ impl Chat {
         self.control(Command::Decide(allowed))
     }
     fn control(&mut self, cmd: Command) {
-        if self.online()
-            && !self.pending
-            && !self.opening
+        if self.ready()
             && let Some(t) = self.current()
         {
-            self.pending = self.post(t.id.runtime, Action::Run(t.id, t.session.guard, cmd));
+            let id = t.id;
+            if self.post(id.runtime, Action::Run(id, t.session.guard, cmd)) {
+                self.focus = None;
+                self.pending.insert(id, Pending::default());
+            }
         }
     }
     pub fn disconnect(&mut self) {
         self.routes.take();
     }
+    fn cancel_pending(&mut self, id: SessionRef) {
+        if let Some(pending) = self.pending.remove(&id)
+            && let Some(sent) = pending.sent
+        {
+            let text = match &pending.next {
+                Some(next) if pending.revision.is_some() => next.clone(),
+                Some(next) if !next.is_empty() => format!("{sent}\n{next}"),
+                _ => sent,
+            };
+            if let Some(edit) = self.edits.get_mut(&id) {
+                edit.text.clone_from(&text);
+            } else if pending.next.is_some()
+                || self
+                    .errors
+                    .get(&id)
+                    .is_some_and(|e| e.site == "draft.conflict")
+            {
+                self.conflicts.insert(id, text.clone());
+                self.errors.entry(id).or_insert_with(unsaved);
+            }
+            if self.selected == Some(id) {
+                self.draft = text;
+            }
+        }
+    }
     fn preserve(&mut self, id: SessionRef) {
         if let Some(edit) = self.edits.remove(&id) {
             self.conflicts.insert(id, edit.text);
-            self.errors.entry(id).or_insert_with(|| {
-                Failure::new(
-                    "draft.unsaved",
-                    "Copy your unsaved edits before reloading the host draft.",
-                    "save was interrupted",
-                )
-            });
+            self.errors.entry(id).or_insert_with(unsaved);
         }
     }
     fn saved(&mut self, id: SessionRef, version: i64, text: String) {
@@ -339,7 +424,9 @@ impl Chat {
             }
         } else if let Some((mut guard, cmd)) = edit.queued {
             guard.draft = version;
-            self.pending = self.post(id.runtime, Action::Run(id, guard, cmd));
+            if !self.post(id.runtime, Action::Run(id, guard, cmd)) {
+                self.cancel_pending(id);
+            }
         }
     }
     fn upsert(&mut self, runtime: RuntimeId, session: Session) {
@@ -371,23 +458,38 @@ impl Chat {
                     self.threads
                         .extend(c.sessions.into_iter().map(|s| h.thread(s)));
                 }
+                // A gap can swallow a command's notice even while its host
+                // is in the background. Release only acknowledged commands.
+                if let Some(id) = self.pending.iter().find_map(|(id, p)| {
+                    (id.runtime == runtime && p.revision.is_some()).then_some(*id)
+                }) {
+                    self.cancel_pending(id);
+                }
                 if let Some(id) = self.selected.filter(|id| id.runtime == runtime) {
-                    self.pending = false;
-                    self.preserve(id);
                     self.open(runtime, Action::Select(id));
                 }
             }
+            Event::Warning(e) => self.global = Some(e),
             Event::Offline(runtime, e) => {
                 if let Some(h) = self.hosts.iter_mut().find(|h| h.id == runtime) {
                     h.online = false;
                     h.error = Some(e);
                 }
-                if self.opening_host == Some(runtime) {
-                    self.opening = false;
-                    self.opening_host = None;
+                if self.selected.is_none_or(|id| id.runtime != runtime) {
+                    self.show_stopped_owner(runtime);
                 }
-                if self.selected.is_some_and(|id| id.runtime == runtime) {
-                    self.pending = false;
+                self.opening.remove(&runtime);
+                if self.focus == Some(runtime) {
+                    self.focus = None;
+                }
+                for id in self
+                    .pending
+                    .keys()
+                    .filter(|id| id.runtime == runtime)
+                    .copied()
+                    .collect::<Vec<_>>()
+                {
+                    self.cancel_pending(id);
                 }
                 for id in self
                     .edits
@@ -400,9 +502,12 @@ impl Chat {
                 }
             }
             Event::Open(id, s) => {
-                self.opening = false;
-                self.opening_host = None;
-                self.pending = false;
+                self.opening.remove(&id.runtime);
+                if self.focus != Some(id.runtime) {
+                    self.upsert(id.runtime, s.session);
+                    return;
+                }
+                self.focus = None;
                 self.selected = Some(id);
                 self.unread.remove(&id);
                 self.folder = s.session.workspace.clone().unwrap_or_default();
@@ -424,19 +529,36 @@ impl Chat {
                 self.older = page.older;
             }
             Event::Older(..) => {}
-            Event::Error(runtime, id, error) => {
-                if let Some(id) = id {
-                    self.errors.insert(id, error);
-                    self.preserve(id);
-                    if Some(id) == self.selected {
-                        self.pending = false;
+            Event::Accepted(id, revision) => {
+                if let Some(pending) = self.pending.get_mut(&id) {
+                    pending.revision = Some(revision);
+                }
+            }
+            Event::SaveError(id, error) => {
+                self.errors.insert(id, error);
+                if self.edits.get(&id).is_some_and(|e| e.queued.is_some()) {
+                    self.cancel_pending(id);
+                }
+                self.preserve(id);
+            }
+            Event::CommandError(id, error) => {
+                self.errors.insert(id, error);
+                self.cancel_pending(id);
+            }
+            Event::HistoryError(id, error) => {
+                self.errors.insert(id, error);
+                if self.selected == Some(id) {
+                    self.older = true;
+                }
+            }
+            Event::OpenError(runtime, mut error) => {
+                self.opening.remove(&runtime);
+                if self.focus == Some(runtime) {
+                    self.focus = None;
+                    if let Some(host) = self.hosts.iter().find(|h| h.id == runtime) {
+                        error.message = format!("{} · {}", host.name, error.message);
                     }
-                } else {
                     self.global = Some(error);
-                    if self.opening_host == Some(runtime) {
-                        self.opening = false;
-                        self.opening_host = None;
-                    }
                 }
             }
             Event::Delta(id, revision, text) => {
@@ -461,8 +583,14 @@ impl Chat {
                 {
                     self.unread.insert(id);
                 }
+                if self.pending.get(&id).and_then(|p| p.revision) == Some(session.revision)
+                    && let Some(next) = self.pending.remove(&id).and_then(|p| p.next)
+                {
+                    self.save(id, session.guard.draft, next);
+                }
                 if visible {
                     if let Some(text) = draft
+                        && !self.pending.get(&id).is_some_and(|p| p.sent.is_some())
                         && session.guard.draft >= self.draft_version
                         && !self.edits.contains_key(&id)
                         && !self.conflict()
@@ -472,16 +600,6 @@ impl Chat {
                     }
                     if let Some(c) = change {
                         char_client::append(&mut self.items, &c);
-                        if matches!(
-                            c,
-                            Change::Failed(_)
-                                | Change::Added(
-                                    Kind::User | Kind::Steering | Kind::Decision | Kind::Status,
-                                    _
-                                )
-                        ) {
-                            self.pending = false;
-                        }
                         if let Change::Failed(error) = c {
                             self.errors.insert(id, error);
                         }

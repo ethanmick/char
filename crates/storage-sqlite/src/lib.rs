@@ -193,7 +193,7 @@ impl Sqlite {
         )?;
         Ok(())
     }
-    pub fn bind_workspace(&mut self, id: SessionId, folder: &Path) -> Result<()> {
+    pub fn bind_workspace(&self, id: SessionId, folder: &Path) -> Result<()> {
         let path = folder.to_str().ok_or_else(|| {
             Failure::new(
                 "sqlite.folder",

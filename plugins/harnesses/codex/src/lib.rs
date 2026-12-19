@@ -470,8 +470,16 @@ impl CodexRun {
         }
         let mut text = String::new();
         for _ in 0..128 {
-            let Some(packet) = self.server.read()? else {
-                break;
+            let packet = match self.server.read() {
+                Ok(Some(packet)) => packet,
+                Ok(None) => break,
+                // EOF can follow a final delta in this very poll. Persist the
+                // partial reply before reporting the disconnected server.
+                Err(e) if !text.is_empty() => {
+                    self.deferred = Some(Output::Failed(e));
+                    break;
+                }
+                Err(e) => return Err(e),
             };
             if let Some(output) = self.packet(packet)? {
                 if let Output::Text(chunk) = output {

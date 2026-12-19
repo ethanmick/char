@@ -4,7 +4,7 @@ use char_api::{client::*, *};
 use char_client::{Client, Endpoint, Publisher, offline, subscription};
 use std::{
     collections::HashMap,
-    sync::mpsc,
+    sync::{Arc, Weak, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -14,12 +14,14 @@ enum Job {
     Detach(Uuid),
     Register(PathBuf, mpsc::Sender<Result<Workspace>>),
     Call(Uuid, Request, mpsc::Sender<Result<Reply>>),
+    Warning(Failure),
     Shutdown,
 }
 #[derive(Clone)]
 pub struct Handle {
     pub(crate) runtime: RuntimeId,
     tx: mpsc::SyncSender<Job>,
+    pub(crate) alive: Weak<()>,
 }
 struct Native {
     handle: Handle,
@@ -53,6 +55,9 @@ impl Drop for Native {
     }
 }
 impl Handle {
+    pub(crate) fn warn(&self, warning: Failure) {
+        let _ = self.tx.send(Job::Warning(warning));
+    }
     pub fn attach(&self) -> Result<Client> {
         self.connect(true)
     }
@@ -97,9 +102,27 @@ impl Owner {
         }
         let (tx, rx) = mpsc::sync_channel(128);
         let interval = Duration::from_millis(config.tick_ms);
-        let worker = thread::spawn(move || worker.run(interval, rx));
+        let running = Arc::new(());
+        let alive = Arc::downgrade(&running);
+        let worker = thread::spawn(move || {
+            // Publish a terminal cause before dropping queued request senders.
+            let result = worker.run(interval, &rx);
+            if let Err(e) = &result {
+                // A poll may already have consumed harness output. Stop instead of
+                // advancing other runs past a failed commit or replaying a poll.
+                for observer in worker.observers.values() {
+                    observer.updates.push(Notice::Stopped(e.clone()));
+                }
+            }
+            drop(running);
+            result
+        });
         Ok(Self {
-            handle: Handle { runtime: id, tx },
+            handle: Handle {
+                runtime: id,
+                tx,
+                alive,
+            },
             worker: Some(worker),
         })
     }
@@ -294,7 +317,7 @@ impl Worker {
                     command,
                     Command::Submit(_) | Command::Steer(_) | Command::Decide(true)
                 ) {
-                    verify(s.workspace.as_deref().ok_or_else(denied)?)?;
+                    verify(s.workspace.as_deref().ok_or_else(|| unbound(s.id))?)?;
                 }
                 let update = self.runtime.checked(s.id, expected, operation, command)?;
                 if update.change != Change::Duplicate {
@@ -304,7 +327,7 @@ impl Worker {
             }
         })
     }
-    fn run(mut self, interval: Duration, rx: mpsc::Receiver<Job>) -> Result<()> {
+    fn run(&mut self, interval: Duration, rx: &mpsc::Receiver<Job>) -> Result<()> {
         let mut next = Instant::now() + interval;
         loop {
             match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
@@ -326,6 +349,11 @@ impl Worker {
                 }
                 Ok(Job::Call(id, req, tx)) => {
                     let _ = tx.send(self.call(id, req));
+                }
+                Ok(Job::Warning(warning)) => {
+                    for observer in self.observers.values().filter(|o| o.trusted) {
+                        observer.updates.push(Notice::Warning(warning.clone()));
+                    }
                 }
                 Ok(Job::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}

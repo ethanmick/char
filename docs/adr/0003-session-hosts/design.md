@@ -88,7 +88,10 @@ cover both Macs and Linux. Scheduling and OS service management remain deferred.
   The [CLI](../../../apps/cli/src/main.rs) targets one runtime per invocation.
 - [Host](../../../crates/host/src/worker.rs) serializes commands on one writer.
   Only the embedded owner can register arbitrary local paths. Attached clients
-  can select only shared workspaces. Commands carry the observed run, approval
+  can select only shared workspaces. Headless serving requires explicit absolute
+  workspace paths. Legacy sessions with no verified folder stay read-only until
+  the local owner uses `char bind` with the profile closed.
+  Commands carry the observed run, approval
   and draft versions. Run and approval IDs are the session revisions where they
   began. Reuse the original operation ID and arguments after a lost creation
   or submission response. Receipt acceptance and harness completion are separate.
@@ -99,6 +102,8 @@ cover both Macs and Linux. Scheduling and OS service management remain deferred.
   `char.changed` notifications. There is one outstanding call per connection.
   [OpenSSH](../../../plugins/connectors/ssh/src/lib.rs) runs a byte bridge to
   the existing private socket. No TCP listener is needed for Char.
+  Oversized pages return a smaller contiguous page. A single oversized item
+  returns `rpc.size` without disconnecting. An oversized notice signals a gap.
   Bulk artifact transfer and large diff viewers remain separate future work.
 
 [Host tests](../../../apps/cli/tests/hosts.rs) exercise cross-client controls,

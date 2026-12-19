@@ -3,7 +3,7 @@ use char_api::{client::*, *};
 use std::{
     path::Path,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, TryRecvError},
     },
@@ -40,31 +40,45 @@ pub trait Endpoint: Send {
 pub struct Publisher {
     tx: mpsc::SyncSender<Notice>,
     gap: Arc<AtomicBool>,
+    stopped: Arc<OnceLock<Failure>>,
 }
 pub struct Inbox {
     rx: mpsc::Receiver<Notice>,
     gap: Arc<AtomicBool>,
+    stopped: Arc<OnceLock<Failure>>,
 }
 pub fn subscription() -> (Publisher, Inbox) {
     let (tx, rx) = mpsc::sync_channel(128);
+    let stopped = Arc::new(OnceLock::new());
     let gap = Arc::new(AtomicBool::new(false));
     (
         Publisher {
             tx,
             gap: gap.clone(),
+            stopped: stopped.clone(),
         },
-        Inbox { rx, gap },
+        Inbox { rx, gap, stopped },
     )
 }
 impl Publisher {
     pub fn push(&self, notice: Notice) {
+        // A terminal diagnostic must survive even a full or lagging queue.
+        if let Notice::Stopped(error) = &notice {
+            let _ = self.stopped.set(error.clone());
+        }
         if let Err(mpsc::TrySendError::Full(_)) = self.tx.try_send(notice) {
             self.gap.store(true, Ordering::Release)
         }
     }
 }
 impl Inbox {
+    pub fn failure(&self) -> Option<Failure> {
+        self.stopped.get().cloned()
+    }
     pub fn next_change(&self, wait: Duration) -> Result<Option<Notice>> {
+        if let Some(error) = self.failure() {
+            return Err(error);
+        }
         if self.gap.swap(false, Ordering::AcqRel) {
             for _ in self.rx.try_iter().take(128) {}
             return Ok(Some(Notice::Gap));

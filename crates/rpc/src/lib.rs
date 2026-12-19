@@ -76,8 +76,8 @@ fn write(writer: &mut impl Write, frame: impl Serialize) -> Result<()> {
     if data.len() as u64 >= MAX {
         return Err(Failure::new(
             "rpc.size",
-            "Request a smaller page or send less text.",
-            "frame exceeds 8 MiB",
+            "This request is too large. Send less text and try again.",
+            "Send request failed because the frame exceeds 8 MiB",
         ));
     }
     data.push(b'\n');
@@ -87,13 +87,31 @@ fn write(writer: &mut impl Write, frame: impl Serialize) -> Result<()> {
         .map_err(offline)
 }
 fn send(out: &Mutex<UnixStream>, body: Body) -> Result<()> {
-    write(
-        &mut *out.lock().unwrap(),
-        Frame {
-            jsonrpc: "2.0".into(),
-            body,
-        },
-    )
+    let mut frame = Frame {
+        jsonrpc: "2.0".into(),
+        body,
+    };
+    loop {
+        // write validates the whole frame before emitting any bytes. Keep the
+        // newest contiguous suffix so the ordinary history cursor still works.
+        let Err(error) = write(&mut *out.lock().unwrap(), &frame) else {
+            return Ok(());
+        };
+        if error.site != "rpc.size" {
+            return Err(error);
+        }
+        match &mut frame.body {
+            Body::Answer {
+                result: Answer::Reply(Reply::Open(Snapshot { page, .. }) | Reply::History(page)),
+                ..
+            } if page.items.len() > 1 => {
+                page.items.drain(..page.items.len() / 2);
+                page.older = true;
+            }
+            Body::Answer { .. } | Body::Failed { .. } => return Err(error),
+            Body::Event { params, .. } => *params = Notice::Gap,
+        }
+    }
 }
 fn incompatible() -> Failure {
     Failure::new(
@@ -137,22 +155,30 @@ pub fn serve(socket: UnixStream, make: impl FnOnce() -> Result<Client>) -> Resul
     )?;
     let events = out.clone();
     thread::spawn(move || {
-        while let Ok(notice) = inbox.next_change(Duration::from_secs(60)) {
-            if let Some(params) = notice
-                && send(
-                    &events,
-                    Body::Event {
-                        method: "char.changed".into(),
-                        params,
-                    },
-                )
-                .is_err()
+        loop {
+            let params = match inbox.next_change(Duration::from_secs(60)) {
+                Ok(Some(n)) => n,
+                Ok(None) => continue,
+                Err(e) if inbox.failure().is_some() => Notice::Stopped(e),
+                Err(_) => break,
+            };
+            let last = matches!(params, Notice::Stopped(_));
+            if send(
+                &events,
+                Body::Event {
+                    method: "char.changed".into(),
+                    params,
+                },
+            )
+            .is_err()
+                || last
             {
                 break;
             }
         }
         let _ = events.lock().unwrap().shutdown(Shutdown::Both);
     });
+    let mut selected = None;
     loop {
         let call: Call = read(&mut reader)?;
         if call.jsonrpc != "2.0" {
@@ -161,6 +187,13 @@ pub fn serve(socket: UnixStream, make: impl FnOnce() -> Result<Client>) -> Resul
         let Method::Request(request) = call.method else {
             return Err(unexpected());
         };
+        let operation = match &request {
+            Request::Open(_) => "Open",
+            Request::History(..) => "History",
+            Request::Catalog => "Catalog",
+            Request::Create { .. } => "Create",
+            Request::Command { .. } => "Command",
+        };
         let body = match endpoint.call(request) {
             Ok(reply) => Body::Answer {
                 id: call.id,
@@ -168,7 +201,57 @@ pub fn serve(socket: UnixStream, make: impl FnOnce() -> Result<Client>) -> Resul
             },
             Err(e) => failed(call.id, e),
         };
-        send(&out, body)?;
+        let opened = match &body {
+            Body::Answer {
+                result: Answer::Reply(Reply::Open(s)),
+                ..
+            } => Some(SessionRef {
+                runtime,
+                session: s.session.id,
+            }),
+            _ => None,
+        };
+        match send(&out, body) {
+            Ok(()) => selected = opened.or(selected),
+            Err(e) if e.site == "rpc.size" => {
+                let message = match operation {
+                    "Open" => {
+                        "This chat is too large to load remotely. Open it on the host or choose another chat."
+                    }
+                    "History" => {
+                        "An older message is too large to load remotely. Open the chat on the host to read it."
+                    }
+                    "Catalog" => {
+                        "The session list is too large to load remotely. Open Char on the host."
+                    }
+                    _ => {
+                        "The response is too large. Check the session on the host before retrying."
+                    }
+                };
+                let error = Failure::new(
+                    "rpc.size",
+                    message,
+                    format!("{operation} response exceeds 8 MiB"),
+                );
+                send(&out, failed(call.id, error))?;
+                // Open selected a new stream on the worker. If its snapshot
+                // couldn't cross the wire, restore the last visible stream.
+                if opened.is_some()
+                    && selected != opened
+                    && let Some(old) = selected
+                {
+                    let _ = endpoint.call(Request::Open(old));
+                    send(
+                        &out,
+                        Body::Event {
+                            method: "char.changed".into(),
+                            params: Notice::Gap,
+                        },
+                    )?;
+                }
+            }
+            Err(e) => return Err(e),
+        }
     }
 }
 fn failed(id: u64, data: Failure) -> Body {
@@ -327,6 +410,31 @@ mod tests {
         assert_eq!(error.data.site, "rpc.version");
         task.join().unwrap().unwrap();
     }
+    #[test]
+    fn oversized_notification_signals_a_gap() {
+        let (reader, writer) = UnixStream::pair().unwrap();
+        send(
+            &Mutex::new(writer),
+            Body::Event {
+                method: "char.changed".into(),
+                params: Notice::Delta {
+                    session: 1,
+                    revision: 2,
+                    text: "a".repeat(MAX as usize),
+                },
+            },
+        )
+        .unwrap();
+        let frame: Frame = read(&mut BufReader::new(reader)).unwrap();
+        assert!(matches!(
+            frame.body,
+            Body::Event {
+                params: Notice::Gap,
+                ..
+            }
+        ));
+    }
+
     #[test]
     fn streaming_notification_is_independent_of_history_size() {
         let mut bytes = vec![];

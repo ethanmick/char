@@ -39,6 +39,9 @@ struct App {
     workspace: Workspace,
     catalog: Catalog,
     snapshot: Snapshot,
+    // Updates consumed while waiting for an acknowledgement still belong to
+    // the terminal or batch output loop.
+    drained: Vec<Update>,
     _listener: Option<char_host::Listener>,
     owner: Option<char_host::Owner>,
     host: Option<String>,
@@ -268,6 +271,7 @@ impl App {
             catalog,
             id: snapshot.session.id,
             snapshot,
+            drained: vec![],
             details: "No errors this run.".into(),
             _listener: listener,
             owner,
@@ -281,7 +285,7 @@ impl App {
     }
 
     fn available(&self, s: &Session) -> bool {
-        self.catalog.harnesses.contains_key(&s.harness)
+        s.workspace.is_some() && self.catalog.harnesses.contains_key(&s.harness)
     }
     fn current(&self) -> Result<Session> {
         Ok(self.snapshot.session.clone())
@@ -313,6 +317,16 @@ impl App {
     }
 
     fn observe(&mut self, notice: Notice) -> Result<Option<Update>> {
+        if let Notice::Stopped(e) = notice {
+            return Err(e);
+        }
+        if let Notice::Warning(e) = notice {
+            return Ok(Some(Update {
+                session: self.id,
+                revision: self.snapshot.session.revision,
+                change: Change::Failed(e),
+            }));
+        }
         if let Notice::Delta {
             session,
             revision,
@@ -384,7 +398,7 @@ impl App {
         }))
     }
     fn changes(&mut self) -> Result<Vec<Update>> {
-        let mut updates = vec![];
+        let mut updates = std::mem::take(&mut self.drained);
         while let Some(event) = self.client.inbox.next_change(Duration::ZERO)? {
             if let Some(update) = self.observe(event)? {
                 updates.push(update)
@@ -403,6 +417,9 @@ impl App {
             }
             self.create(None, "First session")?;
         }
+        if self.snapshot.session.workspace.is_none() {
+            return Err(char_host::unbound(self.id));
+        }
         if matches!(command, Command::Submit(_))
             && self.owner.is_some()
             && self.current()?.workspace.as_ref() != Some(&self.workspace.path)
@@ -413,17 +430,26 @@ impl App {
                 "outside original workspace",
             ));
         }
-        let update = self.client.command(
-            self.client.target(self.id),
-            self.snapshot.session.guard,
-            command,
-            Uuid::new_v4(),
-        )?;
+        let update = self
+            .client
+            .command(
+                self.client.target(self.id),
+                self.snapshot.session.guard,
+                command,
+                Uuid::new_v4(),
+            )
+            .map_err(|e| self.client.inbox.failure().unwrap_or(e))?;
         while self.snapshot.session.revision < update.revision {
             let Some(event) = self.client.inbox.next_change(Duration::from_secs(20))? else {
                 return Err(char_client::offline("missing accepted revision"));
             };
-            self.observe(event)?;
+            if let Some(observed) = self.observe(event)?
+                && (observed.session != update.session
+                    || observed.revision != update.revision
+                    || observed.change != update.change)
+            {
+                self.drained.push(observed);
+            }
         }
         Ok(Action::Changed(update))
     }
@@ -498,10 +524,50 @@ impl App {
         self.dispatch(cmd)
     }
 
-    fn wait(&mut self) -> Result<()> {
+    fn print_updates(&self, updates: Vec<Update>, streaming: &mut bool) -> Result<()> {
         let harness = self.current()?.harness;
         let mut error = None;
+        for u in updates {
+            if let Change::Failed(e) = u.change {
+                error = Some(e);
+                continue;
+            }
+            if u.session != self.id {
+                continue;
+            }
+            match u.change {
+                Change::Delta(text) => {
+                    if !*streaming {
+                        print!("{}  ", name(&harness));
+                        *streaming = true;
+                    }
+                    print!("{text}");
+                    io::stdout().flush().map_err(io_failure)?;
+                }
+                Change::Added(kind, text) => {
+                    if *streaming {
+                        println!();
+                        *streaming = false;
+                    }
+                    let suffix = if kind == Kind::Approval {
+                        "  /allow or /deny"
+                    } else {
+                        ""
+                    };
+                    println!("{}  {text}{suffix}", label(kind, &harness));
+                }
+                _ => {}
+            }
+        }
+        if let Some(e) = error {
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    fn wait(&mut self) -> Result<()> {
         let mut streaming = false;
+        let mut result = Ok(());
         while self
             .catalog
             .sessions
@@ -509,50 +575,18 @@ impl App {
             .filter(|s| self.owner.is_some() || s.id == self.id)
             .any(|s| s.activity == Activity::Running)
         {
-            let updates = self.changes()?;
-            if updates.is_empty() {
+            let changes = self.changes()?;
+            if changes.is_empty() {
                 std::thread::sleep(Duration::from_millis(15));
             }
-            for u in updates {
-                if let Change::Failed(e) = u.change {
-                    error = Some(e);
-                    continue;
-                }
-                if u.session != self.id {
-                    continue;
-                }
-                match u.change {
-                    Change::Delta(text) => {
-                        if !streaming {
-                            print!("{}  ", name(&harness));
-                            streaming = true;
-                        }
-                        print!("{text}");
-                        io::stdout().flush().map_err(io_failure)?;
-                    }
-                    Change::Added(kind, text) => {
-                        if streaming {
-                            println!();
-                            streaming = false;
-                        }
-                        let suffix = if kind == Kind::Approval {
-                            "  /allow or /deny"
-                        } else {
-                            ""
-                        };
-                        println!("{}  {text}{suffix}", label(kind, &harness));
-                    }
-                    _ => {}
-                }
+            if let Err(e) = self.print_updates(changes, &mut streaming) {
+                result = Err(e);
             }
         }
         if streaming {
-            println!()
+            println!();
         }
-        if let Some(e) = error {
-            return Err(e);
-        }
-        Ok(())
+        result
     }
 
     fn batch(&mut self) -> Result<ExitCode> {
@@ -566,7 +600,19 @@ impl App {
                 self.wait()?;
                 continue;
             }
-            match self.command(&line) {
+            let result = self.command(&line);
+            let drained = std::mem::take(&mut self.drained);
+            let mut streaming = false;
+            let printed = self.print_updates(drained, &mut streaming);
+            if streaming {
+                println!();
+            }
+            if let Err(e) = printed {
+                self.details = report(&e);
+                eprintln!("{}  /details", e);
+                failed = true;
+            }
+            match result {
                 Ok(Action::Quit) => return Ok(ExitCode::from(failed as u8)),
                 Ok(Action::Opened) => println!("#{}  {}", self.id, self.current()?.title),
                 Ok(Action::Show(panel)) => println!("{}", panel.render(self)?),
@@ -640,6 +686,7 @@ fn run() -> Result<ExitCode> {
 
 char [--home DIR] [--share | --attach | --host NAME] [--workspace PATH_OR_ID] [--session ID] [--details]
 char serve [--home DIR]
+char bind --session ID --workspace ABSOLUTE_PATH [--home DIR]
 char bridge [--home DIR]
 char hosts [add NAME SSH_DESTINATION [--bin PATH] [--profile DIR] | remove NAME]
 char workspaces [--host NAME]
@@ -671,8 +718,12 @@ char workspaces [--host NAME]
     }
     let words: Vec<_> = positional.iter().map(String::as_str).collect();
     match words.as_slice() {
-        ["serve"] if opts.host.is_none() => {
-            char_host::serve(&home, &env::current_dir().map_err(io_failure)?)?
+        ["serve"] if opts.host.is_none() => char_host::serve(&home)?,
+        ["bind"] if opts.host.is_none() && !opts.attach && !opts.share => {
+            let id = opts.session.ok_or_else(usage)?;
+            let path = Path::new(opts.workspace.as_deref().ok_or_else(usage)?);
+            let folder = char_host::bind(&home, id, path)?;
+            println!("Bound session #{id} to {}", folder.display());
         }
         ["bridge"] if opts.host.is_none() => char_host::bridge(&home)?,
         ["hosts", "add", name, destination] => {

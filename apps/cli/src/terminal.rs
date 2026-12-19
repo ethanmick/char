@@ -171,7 +171,9 @@ impl View {
                     width,
                 ));
             }
-            if lines.is_empty() {
+            if session.workspace.is_none() {
+                lines.extend(wrap(&char_host::unbound(session.id).message, width));
+            } else if lines.is_empty() {
                 if !app.available(&session) {
                     lines.extend(wrap(
                         "This harness is unavailable. Use /new to start a conversation.",
@@ -197,6 +199,8 @@ impl View {
             "Esc back  PgUp/PgDn scroll"
         } else if self.command.is_some() {
             "Enter run  Esc back"
+        } else if session.workspace.is_none() {
+            "Ctrl+K commands   Ctrl+D quit"
         } else if !app.available(&session) {
             "/new   /list   /history"
         } else if self.unsaved {
@@ -335,6 +339,9 @@ impl View {
                 self.reset();
                 self.command = Some("/".into());
                 self.cursor = 1;
+            }
+            _ if self.command.is_none() && app.snapshot.session.workspace.is_none() => {
+                return Err(char_host::unbound(app.id));
             }
             _ => {
                 self.notice = None;

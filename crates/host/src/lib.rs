@@ -33,12 +33,15 @@ impl Default for Config {
 }
 
 impl Config {
-    pub fn shared_folders(&self, folder: &Path) -> Vec<PathBuf> {
-        if self.workspaces.is_empty() {
-            vec![folder.into()]
-        } else {
-            self.workspaces.clone()
+    fn shared_folders(&self) -> Result<&[PathBuf]> {
+        if self.workspaces.is_empty() || self.workspaces.iter().any(|p| !p.is_absolute()) {
+            return Err(Failure::new(
+                "config.workspaces",
+                "Add absolute folder paths to workspaces in config.json before sharing.",
+                "sharing requires a nonempty list of absolute workspace paths",
+            ));
         }
+        Ok(&self.workspaces)
     }
 }
 fn config(home: &Path) -> Result<Config> {
@@ -109,7 +112,7 @@ pub fn open(home: &Path) -> Result<(Runtime<Sqlite>, Config)> {
         .create(home)
         .map_err(|e| Failure::new("profile.create", "Choose a writable folder with --home.", e))?;
     let config = config(home)?;
-    let mut store = Sqlite::open(&home.join("char.sqlite3"))?;
+    let store = Sqlite::open(&home.join("char.sqlite3"))?;
     // Profiles created by the original CLI only recorded this in the native checkpoint.
     for s in store
         .sessions()?
@@ -127,6 +130,41 @@ pub fn open(home: &Path) -> Result<(Runtime<Sqlite>, Config)> {
     #[cfg(feature = "scripted")]
     runtime.register(char_scripted::Scripted)?;
     Ok((runtime, config))
+}
+
+pub fn unbound(id: char_api::SessionId) -> Failure {
+    Failure {
+        site: "host.unbound".into(),
+        message: format!(
+            "This chat has no folder. Quit Char, then run the following command.\nchar bind --session {id} --workspace /path/to/project"
+        ),
+        condition: format!("session {id} has no workspace binding"),
+    }
+}
+
+/// Only a local profile owner holding the exclusive lock can bind legacy history.
+pub fn bind(home: &Path, id: char_api::SessionId, folder: &Path) -> Result<PathBuf> {
+    let invalid = || {
+        Failure::new(
+            "host.bind.folder",
+            "Choose the original project folder using its absolute path.",
+            "binding requires an accessible directory with an absolute path",
+        )
+    };
+    if !folder.is_absolute() || !folder.is_dir() {
+        return Err(invalid());
+    }
+    let folder = folder.canonicalize().map_err(|_| invalid())?;
+    let (runtime, _) = open(home)?;
+    if runtime.session(id)?.workspace.is_some() {
+        return Err(Failure::new(
+            "host.bind.existing",
+            "This chat already has a folder. Start a new chat to work elsewhere.",
+            format!("session {id} already bound"),
+        ));
+    }
+    runtime.storage().bind_workspace(id, &folder)?;
+    Ok(folder)
 }
 
 /// Select the launch folder only for interactive desktop startup. Attaching and

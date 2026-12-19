@@ -87,10 +87,11 @@ and the chosen harness. Set `share` to false and reopen the app to stop sharing.
 ### Share a terminal or Linux server
 
 Build the CLI with `cargo build --locked --release -p char` and put the resulting
-`target/release/char` on the execution host. From the desired checkout, run
-`char serve` in the foreground. Alternatively, `char --share` runs an interactive
-CLI with sharing enabled. If no workspaces are configured, sharing uses the
-launch folder. Only sessions bound to shared folders are available over the
+`target/release/char` on the execution host. Set `workspaces` in the profile’s
+`config.json` to a nonempty list of absolute paths, then run `char serve` in
+the foreground. Both the server and the `share` setting require explicit paths.
+Only the interactive `char --share` flag uses the launch folder when the list
+is empty. Only sessions bound to shared folders are available over the
 socket. The embedded owner can still open its other local folders.
 
 A CLI or desktop launched against an already served profile attaches to it.
@@ -98,6 +99,12 @@ Use `char --attach` to require a running local server. Closing attached clients
 leaves work running. Quitting the owner or stopping `char serve` interrupts work.
 After a restart, check interrupted actions before trying them again. This
 release does not install an OS service or schedule work.
+
+Older sessions without a recorded folder are history-only until you choose one.
+Close the profile owner, then run `char bind --session 3 --workspace /path/to/project`
+on the owning machine with the original folder and session ID. Use the same
+`--home` if you use a custom profile. A binding cannot be changed. Binding a
+session to a shared folder makes its history visible to attached clients.
 
 ### Connect from the laptop or Mini
 

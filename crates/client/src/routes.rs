@@ -34,7 +34,12 @@ pub enum Event {
     Changed(RuntimeId, Session, Option<Change>, Option<String>),
     Saved(SessionRef, i64, String),
     Offline(RuntimeId, Failure),
-    Error(RuntimeId, Option<SessionRef>, Failure),
+    Warning(Failure),
+    Accepted(SessionRef, i64),
+    SaveError(SessionRef, Failure),
+    CommandError(SessionRef, Failure),
+    OpenError(RuntimeId, Failure),
+    HistoryError(SessionRef, Failure),
 }
 pub type Driver = Box<dyn FnOnce(Box<dyn Fn(Event) + Send>) + Send>;
 type Events = mpsc::SyncSender<Event>;
@@ -100,9 +105,16 @@ pub fn route(
         let local_thread = thread::spawn(move || {
             if let Err(e) = drive(&local, &rx, &events, initial) {
                 let runtime = local.runtime;
+                let cause = local.inbox.failure().unwrap_or(e);
                 drop(local);
-                let _ = events.send(Event::Offline(runtime, e));
-                reconnect(runtime, reconnect_local, rx, events);
+                let _ = events.send(Event::Offline(runtime, cause));
+                if embedded {
+                    // There is no separate owner to attach to. Keep routing other
+                    // hosts until the window releases its command senders.
+                    while rx.recv().is_ok() {}
+                } else {
+                    reconnect(runtime, reconnect_local, rx, events);
+                }
             }
         });
         // Disconnected SSH hosts may be in a handshake. Do not hold up local shutdown.
@@ -133,6 +145,7 @@ fn reconnect(
             while commands.try_recv().is_ok() {}
             let _ = events.send(Event::Connected(catalog));
             drive(&client, &commands, &events, None)
+                .map_err(|e| client.inbox.failure().unwrap_or(e))
         });
         let Err(e) = result else { break };
         if events.send(Event::Offline(runtime, e)).is_err() {
@@ -157,11 +170,8 @@ fn drive(
     loop {
         match rx.recv_timeout(Duration::from_millis(12)) {
             Ok(action) => {
-                let target = match &action {
-                    Action::Run(id, ..) => Some(*id),
-                    _ => None,
-                };
-                match handle(client, action) {
+                let result = handle(client, &action);
+                match result {
                     Ok(Some(event)) => {
                         if let Event::Open(id, s) = &event {
                             selected = Some(id.session);
@@ -174,7 +184,13 @@ fn drive(
                     Ok(None) => {}
                     Err(e) if e.site == "client.offline" => return Err(e),
                     Err(e) => {
-                        let _ = events.send(Event::Error(runtime, target, e));
+                        let error = match action {
+                            Action::Run(id, _, Command::SaveDraft(_)) => Event::SaveError(id, e),
+                            Action::Run(id, ..) => Event::CommandError(id, e),
+                            Action::Earlier(id, _) => Event::HistoryError(id, e),
+                            _ => Event::OpenError(runtime, e),
+                        };
+                        let _ = events.send(error);
                     }
                 }
             }
@@ -220,6 +236,10 @@ fn drive(
                     }
                     let _ = events.send(Event::Changed(runtime, *session, change, draft));
                 }
+                Notice::Stopped(error) => return Err(error),
+                Notice::Warning(error) => {
+                    let _ = events.send(Event::Warning(error));
+                }
                 Notice::Gap => {
                     let _ = events.send(Event::Connected(client.catalog()?));
                     revision = None;
@@ -229,18 +249,18 @@ fn drive(
     }
 }
 
-fn handle(client: &Client, action: Action) -> Result<Option<Event>> {
+fn handle(client: &Client, action: &Action) -> Result<Option<Event>> {
     Ok(Some(match action {
-        Action::Select(id) => Event::Open(id, client.open(id.session)?),
+        Action::Select(id) => Event::Open(*id, client.open(id.session)?),
         Action::Folder(path) => {
-            return handle(client, Action::New(client.endpoint.register(&path)?.id));
+            return handle(client, &Action::New(client.endpoint.register(path)?.id));
         }
         Action::New(workspace) => {
             let catalog = client.catalog()?;
             let folder = &catalog
                 .workspaces
                 .iter()
-                .find(|w| w.id == workspace)
+                .find(|w| w.id == *workspace)
                 .ok_or_else(crate::unexpected)?
                 .path;
             for s in &catalog.sessions {
@@ -255,22 +275,22 @@ fn handle(client: &Client, action: Action) -> Result<Option<Event>> {
                 }
             }
             let id = client.create(
-                workspace,
+                *workspace,
                 &catalog.default_harness,
                 "New chat",
                 Uuid::new_v4(),
             )?;
             Event::Open(id, client.open(id.session)?)
         }
-        Action::Earlier(id, before) => Event::Older(id, client.page(id.session, Some(before), 50)?),
+        Action::Earlier(id, before) => {
+            Event::Older(*id, client.page(id.session, Some(*before), 50)?)
+        }
         Action::Run(id, guard, command) => {
-            let saved = if let Command::SaveDraft(text) = &command {
-                Some(text.clone())
-            } else {
-                None
-            };
-            client.command(id, guard, command, Uuid::new_v4())?;
-            return Ok(saved.map(|text| Event::Saved(id, guard.draft + 1, text)));
+            let update = client.command(*id, *guard, command.clone(), Uuid::new_v4())?;
+            match command {
+                Command::SaveDraft(text) => Event::Saved(*id, guard.draft + 1, text.clone()),
+                _ => Event::Accepted(*id, update.revision),
+            }
         }
         Action::Retry => return Ok(None),
     }))

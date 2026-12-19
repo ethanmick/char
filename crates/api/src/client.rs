@@ -96,4 +96,8 @@ pub enum Notice {
         draft: Option<String>,
     },
     Gap,
+    /// A nonfatal service issue for the embedded owner.
+    Warning(Failure),
+    /// Last diagnostic before the runtime stops.
+    Stopped(Failure),
 }

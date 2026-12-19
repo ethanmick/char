@@ -242,7 +242,8 @@ fn serve_and_bridge_use_the_same_profile_without_starting_another_owner() -> Res
     let home = home.path();
     fs::write(
         home.join("config.json"),
-        r#"{"default_harness":"local.scripted#harness","tick_ms":3}"#,
+        serde_json::json!({"default_harness":char_scripted::ID,"tick_ms":3,"workspaces":[home]})
+            .to_string(),
     )
     .unwrap();
     let cli = || {
@@ -294,5 +295,189 @@ fn serve_and_bridge_use_the_same_profile_without_starting_another_owner() -> Res
     );
     drop(server);
     assert!(char_host::attach(home).is_err());
+    Ok(())
+}
+
+#[test]
+fn directory_first_use_creates_a_private_profile() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let base = tempdir().unwrap();
+    let home = base.path().join("profile");
+    char_client::directory::Directory::default().save(&home)?;
+    assert_eq!(home.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+    Ok(())
+}
+
+#[test]
+fn serve_never_infers_a_checkout_from_the_process_directory() {
+    let home = tempdir().unwrap();
+    for config in [r#"{}"#, r#"{"workspaces":["."]}"#] {
+        fs::write(home.path().join("config.json"), config).unwrap();
+        let mut child = Child(
+            Process::new(env!("CARGO_BIN_EXE_char"))
+                .args(["serve", "--details", "--home"])
+                .arg(home.path())
+                .current_dir("/")
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(!home.path().join("rpc/char.sock").exists());
+            if let Some(status) = child.0.try_wait().unwrap() {
+                assert!(!status.success());
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        }
+        let error = std::io::read_to_string(child.0.stderr.take().unwrap()).unwrap();
+        assert!(error.contains("config.workspaces"), "{error}");
+    }
+}
+
+#[test]
+fn only_the_profile_owner_can_bind_legacy_history_once() -> Result<()> {
+    use char_core::Storage;
+    let home = tempdir().unwrap();
+    let folder = tempdir().unwrap();
+    let id = {
+        let mut store = char_storage_sqlite::Sqlite::open(&home.path().join("char.sqlite3"))?;
+        store.create_in(char_scripted::ID, "Original", None)?.id
+    };
+    let bind = || {
+        Process::new(env!("CARGO_BIN_EXE_char"))
+            .args(["bind", "--session", &id.to_string(), "--home"])
+            .arg(home.path())
+            .arg("--workspace")
+            .arg(folder.path())
+            .arg("--details")
+            .output()
+            .unwrap()
+    };
+    {
+        let owner = start(home.path())?;
+        let _server = owner.share(home.path())?;
+        let c = owner.handle.attach()?;
+        let error = c
+            .command(
+                c.target(id),
+                Guard::default(),
+                submit("work"),
+                Uuid::new_v4(),
+            )
+            .unwrap_err();
+        assert_eq!(error.site, "host.unbound");
+        assert!(error.message.contains("char bind"));
+        assert!(char_host::attach(home.path())?.open(id).is_err());
+        assert!(!bind().status.success());
+    }
+    assert!(bind().status.success());
+    assert!(!bind().status.success());
+    let owner = start(home.path())?;
+    let c = owner.handle.attach()?;
+    let s = c.open(id)?;
+    assert_eq!(
+        s.session.workspace,
+        Some(folder.path().canonicalize().unwrap())
+    );
+    c.command(
+        c.target(id),
+        s.session.guard,
+        submit("work"),
+        Uuid::new_v4(),
+    )?;
+    Ok(())
+}
+
+#[test]
+fn oversized_page_and_single_item_leave_rpc_connected() -> Result<()> {
+    let home = tempdir().unwrap();
+    let owner = start(home.path())?;
+    let _server = owner.share(home.path())?;
+    let c = char_host::attach(home.path())?;
+    let id = create(&c, Uuid::new_v4())?;
+    let db = rusqlite::Connection::open(home.path().join("char.sqlite3")).unwrap();
+    db.execute(
+        "INSERT INTO items(session,kind,body) VALUES(?1,'tool',?2),(?1,'tool','latest')",
+        rusqlite::params![id.session, "x".repeat(8 * 1024 * 1024)],
+    )
+    .unwrap();
+    let s = c.open(id.session)?;
+    assert!(s.page.older);
+    assert_eq!(s.page.items.len(), 1);
+    assert_eq!(s.page.items[0].text, "latest");
+    assert_eq!(
+        c.page(id.session, Some(s.page.items[0].id), 50)
+            .unwrap_err()
+            .site,
+        "rpc.size"
+    );
+    assert_eq!(c.catalog()?.sessions.len(), 1);
+    let other = create(&c, Uuid::new_v4())?;
+    db.execute("INSERT INTO items(session,kind,body) SELECT ?1,kind,body FROM items WHERE session=?2 ORDER BY id LIMIT 1",
+        [other.session, id.session]).unwrap();
+    let error = c.open(other.session).unwrap_err();
+    assert_eq!(error.site, "rpc.size");
+    assert!(error.condition.contains("Open"));
+    assert!(error.message.contains("on the host"));
+    c.command(
+        id,
+        Guard::default(),
+        Command::SaveDraft("active".into()),
+        Uuid::new_v4(),
+    )?;
+    loop {
+        match c.inbox.next_change(Duration::from_secs(3))? {
+            Some(Notice::Changed { session, draft, .. })
+                if session.id == id.session && session.revision == 1 =>
+            {
+                assert_eq!(draft.as_deref(), Some("active"));
+                break;
+            }
+            Some(_) => continue,
+            None => panic!("lost previous subscription"),
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn failed_poll_reports_the_database_cause_to_native_and_socket_clients() -> Result<()> {
+    let home = tempdir().unwrap();
+    let owner = start(home.path())?;
+    let _server = owner.share(home.path())?;
+    let a = owner.handle.attach()?;
+    let b = char_host::attach(home.path())?;
+    let id = create(&a, Uuid::new_v4())?;
+    b.open(id.session)?;
+    let db = rusqlite::Connection::open(home.path().join("char.sqlite3")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER fail_poll BEFORE INSERT ON items WHEN new.kind='assistant'
+        BEGIN SELECT RAISE(ABORT,'test failed poll'); END;",
+    )
+    .unwrap();
+    a.command(id, Guard::default(), submit("hello"), Uuid::new_v4())?;
+    for c in [a, b] {
+        let error = loop {
+            match c.inbox.next_change(Duration::from_secs(3)) {
+                Err(e) | Ok(Some(Notice::Stopped(e))) => break e,
+                Ok(Some(_)) => continue,
+                Ok(None) => panic!("worker failure was not reported"),
+            }
+        };
+        assert_eq!(error.site, "sqlite.commit");
+        assert!(error.condition.contains("test failed poll"));
+    }
+    assert_eq!(owner.wait().unwrap_err().site, "sqlite.commit");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while home.path().join("rpc/char.sock").exists() {
+        assert!(
+            Instant::now() < deadline,
+            "stale listener after worker failure"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
     Ok(())
 }
