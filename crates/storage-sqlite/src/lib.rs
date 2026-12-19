@@ -7,7 +7,18 @@ use std::{fs::File, path::Path};
 
 pub struct Sqlite {
     db: Connection,
-    _lock: File,
+    // Fields drop in order. Keep ownership until after SQLite has closed.
+    _lock: ProfileLock,
+}
+
+struct ProfileLock(File);
+
+impl Drop for ProfileLock {
+    fn drop(&mut self) {
+        // A concurrent process launch can temporarily duplicate the descriptor.
+        // Closing our copy alone would leave the lock held until exec.
+        let _ = self.0.unlock();
+    }
 }
 
 fn database(op: &'static str) -> impl Fn(rusqlite::Error) -> Failure {
@@ -94,6 +105,7 @@ impl Sqlite {
                 e,
             )
         })?;
+        let lock = ProfileLock(lock);
         let mut db = Connection::open(path).map_err(database("sqlite.open"))?;
         db.busy_timeout(std::time::Duration::from_millis(120))
             .map_err(database("sqlite.busy_timeout"))?;
@@ -468,6 +480,21 @@ impl Storage for Sqlite {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_the_owner_releases_the_profile_with_a_duplicate_descriptor() -> Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.sqlite3");
+        let owner = Sqlite::open(&path)?;
+        let duplicate = owner._lock.0.try_clone().unwrap();
+        assert_eq!(Sqlite::open(&path).err().unwrap().site, "profile.lock");
+        drop(owner);
+        let next = Sqlite::open(&path)?;
+        drop(duplicate);
+        assert_eq!(Sqlite::open(&path).err().unwrap().site, "profile.lock");
+        drop(next);
+        Ok(())
+    }
 
     #[test]
     fn refuses_a_future_schema_without_running_recovery() {
