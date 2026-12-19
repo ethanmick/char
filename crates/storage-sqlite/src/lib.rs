@@ -49,6 +49,7 @@ fn item(row: &Row<'_>) -> rusqlite::Result<Item> {
     let kind = match row.get::<_, String>(1)?.as_str() {
         "user" => Kind::User,
         "assistant" => Kind::Assistant,
+        "tool" => Kind::Tool,
         "steering" => Kind::Steering,
         "request" => Kind::Approval,
         "decision" => Kind::Decision,
@@ -138,40 +139,80 @@ impl Sqlite {
         };
         match write {
             Write::Draft(text) => {
-                tx.execute("UPDATE sessions SET draft=?2 WHERE id=?1", params![id,text])?;
+                tx.execute(
+                    "UPDATE sessions SET draft=?2 WHERE id=?1",
+                    params![id, text],
+                )?;
             }
             Write::Begin(input) => {
-                let (source,key) = match input {
+                let (source, key) = match input {
                     Input::Message(text) => {
-                        add("user",text)?;
+                        add("user", text)?;
                         tx.execute("UPDATE sessions SET draft='' WHERE id=?1", [id])?;
-                        (None,None)
+                        (None, None)
                     }
-                    Input::Event{source,key,text} => {
-                        add("event",text)?;
+                    Input::Event { source, key, text } => {
+                        add("event", text)?;
                         (Some(source), Some(key))
                     }
                 };
                 tx.execute("INSERT INTO deliveries(item,source,source_key,status) VALUES (?1,?2,?3,'pending')",params![tx.last_insert_rowid(),source,key])?;
             }
-            Write::Record(kind,text) => {
-                add(match kind {
-                    Kind::Approval => "request", Kind::Decision => "decision", Kind::Steering => "steering",
+            Write::Record(kind, text) => {
+                let name = match kind {
+                    Kind::Approval => "request",
+                    Kind::Decision => "decision",
+                    Kind::Steering => "steering",
+                    Kind::Tool => "tool",
                     _ => return Err(rusqlite::Error::InvalidQuery),
-                },text)?;
+                };
+                add(name, text)?;
             }
             Write::Delta(text) => {
-                if tx.execute("UPDATE items SET body=body||?2 WHERE id=(SELECT max(id) FROM items WHERE session=?1) AND kind='assistant'", params![id,text])? == 0 {
-                    add("assistant",text)?;
+                let changed = tx.execute(
+                    "UPDATE items SET body=body||?2
+                     WHERE id=(SELECT max(id) FROM items WHERE session=?1) AND kind='assistant'",
+                    params![id, text],
+                )?;
+                if changed == 0 {
+                    add("assistant", text)?;
                 }
             }
-            Write::Finish(_) | Write::Stop => {
-                let status = if matches!(write,Write::Stop) { add("status","Stopped")?; "stopped" } else { "completed" };
-                tx.execute("UPDATE deliveries SET status=?2 WHERE status='pending' AND item IN (SELECT id FROM items WHERE session=?1)", params![id,status])?;
-                if let Write::Finish(Some(archive)) = write {
-                    tx.execute("INSERT INTO archives(session,revision,format,data) VALUES (?1,?2,?3,?4)",params![id,revision,archive.format,archive.bytes])?;
-                }
+            Write::Checkpoint(_) => {}
+            Write::Finish(_) | Write::Stop | Write::Failed { .. } => {
+                let status = match write {
+                    Write::Stop => {
+                        add("status", "Stopped")?;
+                        "stopped"
+                    }
+                    Write::Failed {
+                        message,
+                        restore_input,
+                    } => {
+                        if restore_input {
+                            tx.execute(
+                                "UPDATE sessions SET draft=COALESCE((
+                                    SELECT body FROM items JOIN deliveries ON items.id=deliveries.item
+                                    WHERE session=?1 AND status='pending' AND kind='user'
+                                ),'') WHERE id=?1 AND draft=''",[id])?;
+                        }
+                        add("status", message)?;
+                        "uncertain"
+                    }
+                    _ => "completed",
+                };
+                tx.execute(
+                    "UPDATE deliveries SET status=?2 WHERE status='pending'
+                     AND item IN (SELECT id FROM items WHERE session=?1)",
+                    params![id, status],
+                )?;
             }
+        }
+        if let Write::Checkpoint(archive) | Write::Finish(Some(archive)) = write {
+            tx.execute(
+                "INSERT INTO archives(session,revision,format,data) VALUES (?1,?2,?3,?4)",
+                params![id, revision, archive.format, archive.bytes],
+            )?;
         }
         tx.commit()?;
         Ok(revision)

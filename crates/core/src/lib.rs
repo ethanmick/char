@@ -16,6 +16,11 @@ pub enum Write<'a> {
     Begin(&'a Input),
     Record(Kind, &'a str),
     Delta(&'a str),
+    Checkpoint(&'a Archive),
+    Failed {
+        message: &'a str,
+        restore_input: bool,
+    },
     Finish(Option<&'a Archive>),
     Stop,
 }
@@ -48,12 +53,19 @@ pub enum Output {
     Pending,
     Text(String),
     Approval(String),
+    Tool(String),
+    Checkpoint(Archive),
+    Rejected(Failure),
+    Failed(Failure),
     Complete(Option<Archive>),
 }
 
 /// Each call must return promptly. A harness with blocking I/O owns its worker.
 pub trait Run: Send {
     fn poll(&mut self) -> Output;
+    fn accepts_steering(&self) -> bool {
+        true
+    }
     fn steer(&mut self, text: &str);
     fn decide(&mut self, allowed: bool);
     fn cancel(&mut self);
@@ -182,6 +194,13 @@ impl<S: Storage> Runtime<S> {
                 match control {
                     Command::Steer(text) if caps.steering => {
                         nonempty(&text)?;
+                        if !run.accepts_steering() {
+                            return Err(Failure::new(
+                                "session.steer.late",
+                                "This reply just finished. Send your message again to start a new turn.",
+                                "work ended before steering could be queued",
+                            ));
+                        }
                         let rev =
                             self.store
                                 .write(id, state, Write::Record(Kind::Steering, &text))?;
@@ -229,6 +248,37 @@ impl<S: Storage> Runtime<S> {
                         .store
                         .write(id, Activity::Running, Write::Delta(&delta))?;
                     (rev, Change::Delta(delta))
+                }
+                Output::Checkpoint(archive) => {
+                    let rev =
+                        self.store
+                            .write(id, Activity::Running, Write::Checkpoint(&archive))?;
+                    (rev, Change::Checkpoint)
+                }
+                failure @ (Output::Rejected(_) | Output::Failed(_)) => {
+                    let (error, restore_input) = match failure {
+                        Output::Rejected(e) => (e, true),
+                        Output::Failed(e) => (e, false),
+                        _ => unreachable!(),
+                    };
+                    let rev = self.store.write(
+                        id,
+                        Activity::Interrupted,
+                        Write::Failed {
+                            message: error.message,
+                            restore_input,
+                        },
+                    )?;
+                    finished.push(id);
+                    (rev, Change::Failed(error))
+                }
+                Output::Tool(text) => {
+                    let rev = self.store.write(
+                        id,
+                        Activity::Running,
+                        Write::Record(Kind::Tool, &text),
+                    )?;
+                    (rev, Change::Added(Kind::Tool, text))
                 }
                 Output::Approval(prompt) => {
                     let rev = self.store.write(

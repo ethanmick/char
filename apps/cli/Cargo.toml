@@ -8,16 +8,26 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+scripted = ["dep:char-scripted"]
+
 [dependencies]
 char-api.workspace = true
 char-core.workspace = true
 char-storage-sqlite.workspace = true
-char-scripted.workspace = true
+char-scripted = { workspace = true, optional = true }
+char-codex.workspace = true
 crossterm = { version = "0.29", default-features = false, features = ["events", "bracketed-paste", "windows"] }
 unicode-width = "0.2"
 serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+char-scripted.workspace = true
 tempfile.workspace = true
 rusqlite = "0.44"
+
+# The integration test doubles as a local App Server subprocess.
+[[test]]
+name = "codex"
+harness = false

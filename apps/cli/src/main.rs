@@ -15,9 +15,9 @@ use std::{
 };
 
 const HELP: &str = "Enter sends or steers. Ctrl+C stops.\nCtrl+K opens commands over a draft.
-Try “slow” for a long reply or “permission” to test approvals.
+Use /list to find an existing conversation.
 
-/new [title]      Create a session
+/new [title]      Create a session in this folder
 /list             List sessions and their status
 /switch ID        Open another session
 /history          Read the conversation
@@ -26,7 +26,7 @@ Try “slow” for a long reply or “permission” to test approvals.
 /steer TEXT       Redirect a reply in progress
 /allow or /deny   Answer the pending request
 /stop             Stop active work
-/event ID TEXT    Simulate an external event
+/event ID TEXT    Send event text to this session
 /details          Show the last error report
 /quit             Exit Char";
 
@@ -40,7 +40,7 @@ struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            default_harness: char_scripted::ID.into(),
+            default_harness: char_codex::ID.into(),
             tick_ms: 65,
         }
     }
@@ -87,10 +87,19 @@ struct App {
     details: String,
 }
 
-fn label(kind: Kind) -> &'static str {
+fn name(harness: &str) -> &'static str {
+    match harness {
+        char_codex::ID => "Codex",
+        "local.scripted#harness" => "Scripted",
+        _ => "Assistant",
+    }
+}
+
+fn label(kind: Kind, harness: &str) -> &'static str {
     match kind {
         Kind::User => "You",
-        Kind::Assistant => "Scripted",
+        Kind::Assistant => name(harness),
+        Kind::Tool => "Tool",
         Kind::Steering => "Steer",
         Kind::Approval => "Request",
         Kind::Decision => "Decision",
@@ -142,11 +151,16 @@ impl Panel {
                     .into_iter()
                     .map(|s| {
                         format!(
-                            "{} #{}  {}  ·  {}",
+                            "{} #{}  {}  ·  {}  ·  {}",
                             if s.id == app.id { "›" } else { " " },
                             s.id,
+                            name(&s.harness),
                             s.title,
-                            status(s.activity)
+                            if app.available(&s) {
+                                status(s.activity)
+                            } else {
+                                "History only"
+                            }
                         )
                     })
                     .collect::<Vec<_>>();
@@ -156,6 +170,7 @@ impl Panel {
                 ))
             }
             Self::History => {
+                let harness = app.current()?.harness;
                 let mut rows = vec![];
                 let mut cursor = None;
                 loop {
@@ -167,7 +182,7 @@ impl Panel {
                     rows.extend(
                         page.iter()
                             .rev()
-                            .map(|item| format!("{}  {}", label(item.kind), item.text)),
+                            .map(|item| format!("{}  {}", label(item.kind, &harness), item.text)),
                     );
                 }
                 rows.reverse();
@@ -201,8 +216,14 @@ impl App {
         })?;
         let config = config(home)?;
         let mut runtime = Runtime::new(Sqlite::open(&home.join("char.sqlite3"))?);
+        runtime.register(char_codex::Codex)?;
+        #[cfg(any(test, feature = "scripted"))]
         runtime.register(char_scripted::Scripted)?;
-        let id = match runtime.sessions()?.first() {
+        let id = match runtime
+            .sessions()?
+            .into_iter()
+            .find(|s| s.harness == config.default_harness)
+        {
             Some(s) => s.id,
             None => runtime.create(&config.default_harness, "First session")?.id,
         };
@@ -212,6 +233,10 @@ impl App {
             config,
             details: "No errors this run.".into(),
         })
+    }
+
+    fn available(&self, s: &Session) -> bool {
+        self.runtime.capabilities(&s.harness).is_ok()
     }
 
     fn current(&self) -> Result<Session> {
@@ -230,7 +255,18 @@ impl App {
         let (name, arg) = line.split_once(' ').unwrap_or((line, ""));
         let arg = arg.trim();
         let cmd = match name {
-            "/help" => return Ok(Action::Show(Panel::Text(HELP.into()))),
+            "/help" => return Ok(Action::Show(Panel::Text(help()))),
+            #[cfg(feature = "scripted")]
+            "/scripted" => {
+                self.id = self
+                    .runtime
+                    .create(
+                        char_scripted::ID,
+                        if arg.is_empty() { "Offline test" } else { arg },
+                    )?
+                    .id;
+                return Ok(Action::Opened);
+            }
             "/details" => return Ok(Action::Show(Panel::Text(self.details.clone()))),
             "/quit" => return Ok(Action::Quit),
             "/new" => {
@@ -265,7 +301,7 @@ impl App {
                 let (key, text) = arg.split_once(' ').ok_or_else(|| {
                     Failure::new(
                         "cli.event",
-                        "Use /event ID TEXT to simulate an event.",
+                        "Use /event ID TEXT to send event text to this session.",
                         "missing key or text",
                     )
                 })?;
@@ -288,6 +324,8 @@ impl App {
     }
 
     fn wait(&mut self) -> Result<()> {
+        let harness = self.current()?.harness;
+        let mut error = None;
         let mut streaming = false;
         while self
             .runtime
@@ -295,26 +333,48 @@ impl App {
             .iter()
             .any(|s| s.activity == Activity::Running)
         {
-            for u in self.runtime.tick()? {
+            let updates = self.runtime.tick()?;
+            if updates.is_empty() {
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            for u in updates {
+                if let Change::Failed(e) = u.change {
+                    error = Some(e);
+                    continue;
+                }
                 if u.session != self.id {
                     continue;
                 }
                 match u.change {
                     Change::Delta(text) => {
                         if !streaming {
-                            print!("Scripted  ");
+                            print!("{}  ", name(&harness));
                             streaming = true;
                         }
                         print!("{text}");
                         io::stdout().flush().map_err(io_failure)?;
                     }
-                    Change::Added(Kind::Approval, text) => println!("{text}  /allow or /deny"),
+                    Change::Added(kind, text) => {
+                        if streaming {
+                            println!();
+                            streaming = false;
+                        }
+                        let suffix = if kind == Kind::Approval {
+                            "  /allow or /deny"
+                        } else {
+                            ""
+                        };
+                        println!("{}  {text}{suffix}", label(kind, &harness));
+                    }
                     _ => {}
                 }
             }
         }
         if streaming {
             println!()
+        }
+        if let Some(e) = error {
+            return Err(e);
         }
         Ok(())
     }
@@ -337,7 +397,9 @@ impl App {
                 Ok(Action::Changed(update)) => match update.change {
                     Change::Duplicate => println!("Event already recorded."),
                     Change::DraftSaved => println!("Draft saved."),
-                    Change::Added(kind, text) => println!("{}  {text}", label(kind)),
+                    Change::Added(kind, text) => {
+                        println!("{}  {text}", label(kind, &self.current()?.harness))
+                    }
                     _ => {}
                 },
                 Err(e) => {
@@ -348,8 +410,27 @@ impl App {
             }
         }
         self.wait()?;
+        if self
+            .runtime
+            .sessions()?
+            .iter()
+            .any(|s| s.activity == Activity::AwaitingApproval)
+        {
+            return Err(Failure::new(
+                "cli.approval.eof",
+                "Work stopped and the approval expired. Check the result before retrying interactively.",
+                "input ended before a decision",
+            ));
+        }
         Ok(ExitCode::from(failed as u8))
     }
+}
+
+fn help() -> String {
+    #[cfg(feature = "scripted")]
+    return format!("{HELP}\n/scripted [title] Open an offline test session");
+    #[cfg(not(feature = "scripted"))]
+    HELP.into()
 }
 
 fn run() -> Result<ExitCode> {
@@ -361,7 +442,8 @@ fn run() -> Result<ExitCode> {
         match arg.to_str() {
             Some("--help" | "-h") => {
                 println!(
-                    "Char · offline scripted harness\n\nUsage: char [--home DIR] [--details]\n\n{HELP}\n\nPiped input accepts /wait to finish active replies."
+                    "Char · Codex with ChatGPT\n\nUsage: char [--home DIR] [--details]\n\n{}\n\nPiped input accepts /wait to finish active replies.",
+                    help()
                 );
                 return Ok(ExitCode::SUCCESS);
             }
@@ -393,9 +475,13 @@ fn run() -> Result<ExitCode> {
 
 fn main() -> ExitCode {
     run().unwrap_or_else(|e| {
-        eprintln!("{}  Details: run again with --details", e);
+        eprintln!("{e}");
         if env::args_os().any(|arg| arg == "--details") {
             eprintln!("{}", report(&e));
+        } else {
+            eprintln!(
+                "Details available with --details. Do not replay submitted work for diagnostics."
+            );
         }
         ExitCode::FAILURE
     })

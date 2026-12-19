@@ -4,7 +4,7 @@ use std::fmt;
 pub type SessionId = i64;
 pub type Result<T> = std::result::Result<T, Failure>;
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Failure {
     pub message: &'static str,
     pub site: &'static str,
@@ -50,6 +50,7 @@ pub struct Session {
 pub enum Kind {
     User,
     Assistant,
+    Tool,
     Steering,
     Approval,
     Decision,
@@ -106,6 +107,8 @@ pub enum Change {
     Duplicate,
     Added(Kind, String),
     Delta(String),
+    Checkpoint,
+    Failed(Failure),
     Finished,
 }
 

@@ -129,9 +129,14 @@ impl View {
         }
         let session = app.current()?;
         let mut title = format!(
-            "Char  #{}  {}  ·  {}",
+            "{}  #{}  {}  ·  {}",
+            name(&session.harness),
             session.id,
-            status(session.activity),
+            if app.available(&session) {
+                status(session.activity)
+            } else {
+                "History only"
+            },
             session.title
         );
         if title.width() > width {
@@ -142,10 +147,23 @@ impl View {
             lines.extend(wrap(&notice.render(app)?, width));
         } else {
             for item in app.runtime.history(app.id, None, 50)? {
-                lines.extend(wrap(&format!("{}  {}", label(item.kind), item.text), width));
+                lines.extend(wrap(
+                    &format!("{}  {}", label(item.kind, &session.harness), item.text),
+                    width,
+                ));
             }
             if lines.is_empty() {
-                lines.extend(wrap("Scripted chat · offline\n\nType a message or try an example.\n  slow        Steer or stop a reply\n  permission  Review a request",width));
+                if !app.available(&session) {
+                    lines.extend(wrap(
+                        "This harness is unavailable. Use /new to start a conversation.",
+                        width,
+                    ));
+                } else if session.harness == char_codex::ID {
+                    let cwd = env::current_dir().map_err(io_failure)?;
+                    lines.extend(wrap(&format!("Working in {}\n\nSend a message to use your ChatGPT sign-in. Codex can edit this workspace.",cwd.display()),width));
+                } else {
+                    lines.extend(wrap("Scripted chat · offline\n\nType a message or try an example.\n  slow        Steer or stop a reply\n  permission  Review a request",width));
+                }
             }
         }
         let height = usize::from(rows - 6);
@@ -160,6 +178,8 @@ impl View {
             "Esc back  PgUp/PgDn scroll"
         } else if self.command.is_some() {
             "Enter run  Esc back"
+        } else if !app.available(&session) {
+            "/new   /list   /history"
         } else if self.unsaved {
             "Unsaved  Ctrl+R retry"
         } else {
@@ -381,11 +401,25 @@ pub fn run(app: &mut App) -> Result<()> {
             dirty = true;
         }
         if Instant::now() >= next {
-            dirty |= app
-                .runtime
-                .tick()?
-                .iter()
-                .any(|u| u.session == app.id || matches!(view.notice, Some(Panel::Sessions)));
+            for update in app.runtime.tick()? {
+                if let Change::Failed(error) = update.change {
+                    app.details = report(&error);
+                    if update.session == app.id {
+                        if view.draft.is_empty() && !view.unsaved {
+                            view.draft = app.runtime.draft(app.id)?;
+                            if view.command.is_none() {
+                                view.cursor = view.draft.len();
+                            }
+                        }
+                        view.scroll = 0;
+                        view.notice = Some(Panel::Text(format!(
+                            "{}\n\n/details   Show error report",
+                            error
+                        )));
+                    }
+                }
+                dirty |= update.session == app.id || matches!(view.notice, Some(Panel::Sessions));
+            }
             next = Instant::now() + interval;
         }
     }
@@ -404,6 +438,11 @@ mod tests {
     #[test]
     fn open_list_tracks_background_work_and_preserves_drafts() -> Result<()> {
         let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.json"),
+            r#"{"default_harness":"local.scripted#harness"}"#,
+        )
+        .unwrap();
         let mut app = App::open(dir.path())?;
         app.message("slow")?;
         app.command("/new Other")?;
@@ -426,6 +465,11 @@ mod tests {
     #[test]
     fn failed_save_keeps_edits_until_retry() -> Result<()> {
         let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.json"),
+            r#"{"default_harness":"local.scripted#harness"}"#,
+        )
+        .unwrap();
         let mut app = App::open(dir.path())?;
         let mut view = View::load(&app)?;
         let db = rusqlite::Connection::open(dir.path().join("char.sqlite3")).unwrap();

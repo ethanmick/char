@@ -27,16 +27,22 @@ fn run(dir: &TempDir, input: &str, success: bool) -> String {
     )
 }
 
+#[cfg(feature = "scripted")]
 #[test]
 fn pipe_uses_the_same_saved_sessions_across_processes() {
     let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("config.json"),
+        r#"{"default_harness":"local.scripted#harness"}"#,
+    )
+    .unwrap();
     run(
         &dir,
         "hello\n/wait\n/draft pending\n/new Review\npermission\n/wait\n/deny\n",
         true,
     );
     let output = run(&dir, "/list\n/history\n/switch 1\n/send\n", true);
-    assert!(output.contains("#2  Review"));
+    assert!(output.contains("#2  Scripted  ·  Review"));
     assert!(output.contains("Read skipped."));
     assert!(output.contains("Reply 2 · You said “pending”"));
     assert!(!output.contains("Reply 3"));
@@ -53,5 +59,5 @@ fn config_errors_are_separate_and_omit_private_values() {
     std::fs::write(&file, r#"{"default_harness":"missing","tick_ms":10}"#).unwrap();
     assert!(run(&dir, "", false).contains("harness.lookup"));
     std::fs::write(&file, r#"{"tick_ms":1}"#).unwrap();
-    assert!(run(&dir, "ok", true).contains("Reply 1"));
+    assert!(run(&dir, "/list", true).contains("#1  Codex"));
 }

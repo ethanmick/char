@@ -29,6 +29,7 @@ name = "char"
 version = "0.1.0"
 dependencies = [
  "char-api",
+ "char-codex",
  "char-core",
  "char-scripted",
  "char-storage-sqlite",
@@ -43,6 +44,16 @@ dependencies = [
 [[package]]
 name = "char-api"
 version = "0.1.0"
+
+[[package]]
+name = "char-codex"
+version = "0.1.0"
+dependencies = [
+ "char-api",
+ "char-core",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "char-core"

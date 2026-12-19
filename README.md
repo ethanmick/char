@@ -1,62 +1,80 @@
 # Char
 
 Char is a Rust workspace for a headless agent runtime and replaceable clients.
-The CLI currently runs an **offline scripted harness**. It simulates replies and
-permission requests without contacting a model or running shell commands.
+The CLI uses the installed **Codex CLI with ChatGPT sign-in** by default.
 
-## Try it
+## Run Char
 
-With stable Rust and a C compiler for bundled SQLite, run `cargo run` from the
-repository root. To keep an experiment separate, use `cargo run -- --home /path/to/profile`.
+Install stable Rust, a C compiler for bundled SQLite and the Codex CLI. Use
+`codex login status` to check the active account. If needed, run `codex login`
+and choose ChatGPT. Start Char from the repository root with `cargo run`.
+An installed `char` or `cargo run --release` uses the same defaults.
 
-1. Send `hello`. The scripted reply includes the number of completed exchanges.
-2. Send `slow`, then type a correction and press Enter while the reply streams.
-   Try `slow` again and press Ctrl+C to stop.
-3. Send `permission`, then enter `/allow` or `/deny`.
-4. Type an unsent draft. Press Ctrl+K and enter `new Review`. Ctrl+K supplies
-   the leading slash. Use `/list` and `/switch 1` to return to your draft.
-5. Press Ctrl+D to quit. Run Char again to reopen the newest session.
-   Use `/history` for older messages, Page Up and Page Down to scroll,
-   Esc to return, and `/help` for commands.
+Char opens the newest session for your default harness or creates one. Sending
+a message starts Codex in the current folder. It can edit workspace files and
+run commands. Char requests workspace-write access and routes on-request
+approvals to you. It checks ChatGPT authentication before each submission
+and leaves authentication to Codex. There is no API-key fallback.
 
-While a session runs, you can switch away and see its progress in `/list`.
-Exiting the runtime interrupts unfinished simulations. On restart Char preserves
-partial replies and flags uncertain work. It never resubmits it automatically.
+- Enter sends text. While Codex works, send a correction to steer it.
+- Ctrl+C stops the current work. Respond to a request with `/allow` or `/deny`.
+- Use `/new Review`, `/list` and `/switch 1` to manage local sessions.
+  To keep an unsent draft, press Ctrl+K and type a command without the slash.
+- `/event ID TEXT` submits real work to the selected harness. Reusing an event
+  ID with the same text and session suppresses a duplicate request.
+- Use `/history` for older messages, Page Up and Page Down to scroll, Esc to
+  return, and `/help` for commands. Ctrl+D quits.
 
-For a repeatable, noninteractive run, use a fresh profile and pipe lines to Char.
-`/wait` advances work until it finishes or needs approval. End of input also
-waits, while `/quit` exits immediately.
+Switching sessions leaves other work running. Exiting Char interrupts
+unfinished work. After a restart, check the result before retrying. Char
+never automatically resubmits an interrupted request.
+
+## Storage
+
+Char uses `~/.char` by default. Set `CHAR_HOME` or pass `--home DIR` to use
+another profile. One runtime opens a profile at a time. The local
+`char.sqlite3` database contains plaintext conversations, tool activity,
+drafts, event IDs and harness checkpoints. Keep it private.
+
+Char binds a Codex conversation to the original folder, ChatGPT user ID and
+Codex thread. Return to that folder to continue, or use `/new` in another
+folder. The local timeline stays readable offline. Resuming requires the
+original Codex thread. The captured conversation and tool items cannot
+reconstruct a deleted native thread.
+
+## Offline development
+
+`cargo test --workspace` uses temporary profiles, an injected scripted harness
+and a stub App Server. It requires no sign-in or model calls. The default
+Char executable excludes the scripted harness.
+
+To test manually, `cargo run --features scripted` adds the `/scripted` command.
+Use it before sending any test messages. For an entirely offline profile,
+set the default harness explicitly in that profile’s `config.json`.
 
 ```sh
-printf 'hello\n/wait\npermission\n/wait\n/deny\n/wait\n/event check-1 CI completed\n' | cargo run -- --home "$(mktemp -d)"
+profile=$(mktemp -d)
+echo '{"default_harness":"local.scripted#harness","tick_ms":65}' > "$profile/config.json"
+cargo run --features scripted -- --home "$profile"
 ```
 
-## Storage and configuration
+Try `slow` to steer a simulated response or `permission` to review a simulated
+request. The default harness setting is `local.codex#harness`. The interactive
+poll interval accepts 1–1000 milliseconds. Existing sessions keep their
+original harness binding.
 
-Char uses `~/.char` by default. Set `CHAR_HOME` or pass `--home DIR` to override
-it. Only one runtime opens a profile at a time. The local `char.sqlite3` database
-contains plaintext conversations, drafts, event IDs and opaque harness checkpoints.
-Keep the directory private. The scripted checkpoint stores a reply count. The
-timeline is stored independently.
+For piped input, use `/wait` to let the current work finish or reach an
+approval before sending more lines. End of input waits for replies and
+reports unresolved approvals. `/quit` exits immediately.
 
-Optional `config.json` in that directory controls the default for new sessions
-and interactive streaming speed. The interval is in milliseconds from 1 to 1000.
-
-```json
-{"default_harness":"local.scripted#harness","tick_ms":65}
-```
-
-Only the scripted harness is registered today. The next integration will use
-the installed Codex CLI with ChatGPT subscription authentication. It is outside
-this offline build.
-
-## Development
+## Checks
 
 ```sh
 cargo build --workspace --locked
 cargo fmt --all --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --locked
+cargo test --workspace --all-features --locked
 ```
 
 - [Runtime and implementation order](docs/adr/0002-char-runtime/README.md)

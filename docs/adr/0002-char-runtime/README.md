@@ -40,7 +40,7 @@ Keep applications, reusable Rust crates and first-party plugins together in the 
 | `crates/core` | Session behavior, drafts, approvals, service selection, work delivery and the contracts it needs from storage and harnesses. |
 | `crates/storage-sqlite` | Schema, migrations, transactions, ordered archive records and paged reads. |
 | `crates/ui-rune` | Native editing, accessibility, layout, scrolling, virtualization and painting. |
-| `plugins/harnesses/` | The offline scripted harness now, the Codex adapter next and Freehand later. |
+| `plugins/harnesses/` | Codex by default, a scripted test fixture and Freehand later. |
 | `plugins/providers/` | Future inference integrations, selected by harnesses that need them. Codex handles inference itself. The scripted harness uses none. |
 | `plugins/workspaces/` | Future replaceable experiences, starting with desktop chat. |
 
@@ -66,7 +66,7 @@ Apply the same rule to transcripts, terminal output, tool results and attachment
 
 ### Configuration and identity
 
-Ship a working default profile. Begin with a small built-in registry and a configuration file containing the default harness and scripted streaming interval. Add workspace, composer and dictation choices when those features ship. Changing a default affects new choices. Existing sessions retain their bindings. A missing implementation leaves the saved choice intact and explains how to restore it.
+Ship a working default profile. Begin with a small built-in registry and a configuration file containing the default harness and interactive polling interval. Add workspace, composer and dictation choices when those features ship. Changing a default affects new choices. Existing sessions retain their bindings. A missing implementation leaves the saved choice intact and explains how to restore it.
 
 Keep package ID and local contribution ID as separate values. The proposed external spelling uses a reverse-DNS package and a `#` separator, for example `com.example.chat#workspace` and `com.example.chat#session.new`. The separator makes ownership unambiguous even when both parts contain dots. Example namespaces are illustrative. Choose a controlled publisher namespace before persisting production IDs. [Registration rules](../0001-extensible-workspaces/README.md#plugin-and-contribution-ids)
 
@@ -93,7 +93,7 @@ Separate the history a person can read from the context a harness sends to a mod
 
 ### Harness API
 
-Start with the scripted harness and add Codex next. They share the application commands, timeline and recovery contract. Clients need no knowledge of where the loop runs.
+Use Codex by default in both development and release builds. Start the harness on the first submission. Automated tests inject a scripted harness or a simulated App Server and use isolated storage. For manual testing, the optional `scripted` feature registers the fixture alongside Codex. Selecting the fixture requires an explicit session or profile choice. Never reassign an existing session to another harness.
 
 The adapter creates or attaches to a session, submits input, streams activity, answers requests and interrupts work. Expose actual support for discovery, read-only history, resume, streaming, steering, interruption, attachments, configuration, approvals, questions and recovery. Clients use these capabilities to decide which actions to offer. Use negotiated extensions or a native adapter for missing functionality. Preserve namespaced details and offer a generic presentation for unfamiliar activity. Never infer a grant from advertised support.
 
@@ -118,7 +118,7 @@ Use SQLite initially. Keep credentials in the OS credential store. Treat transcr
 
 For each harness, document what can be imported, continuously captured, restored natively and carried into a new conversation. Record the last successful capture and surface gaps while they can still be repaired. A successful agent response alone proves nothing about the archive.
 
-- **Codex.** Use [App Server](https://developers.openai.com/codex/app-server/) for reading, paging and resuming an existing thread. Investigate capturing [native rollout records](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/rollout/src/recorder.rs) and referenced parent history for forks. In [0.178.0](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/app-server-protocol/src/protocol/v2/thread.rs), path-based resume is experimental and supplied history is reserved for Codex Cloud. Native restoration after deletion remains unproven.
+- **Codex.** Use [App Server](https://developers.openai.com/codex/app-server/) for reading, paging and resuming an existing thread. Save the binding before submitting a turn. Archive completed message and tool items separately from the display timeline. These items alone cannot replace [native rollout records](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/rollout/src/recorder.rs) and referenced parent history for forks. In [0.178.0](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/app-server-protocol/src/protocol/v2/thread.rs), path-based resume is experimental and supplied history is reserved for Codex Cloud. Native restoration after deletion remains unproven.
 - **Freehand (later).** Persist the last accepted working context, pending inputs and tool outcomes alongside the full timeline. Recreate the editable file from the saved state. After a crash, surface any command whose outcome is unknown before considering a retry.
 - **Claude Code (later).** Local transcripts [normally expire after 30 days](https://code.claude.com/docs/en/data-usage). For SDK-controlled runs, evaluate [SessionStore](https://code.claude.com/docs/en/agent-sdk/session-storage) to append and load raw records, including subagent transcripts. The message helper can return only the post-compaction chain. Detect mirror failures and deduplicate retried batches. Verify the integration can install the hook or supply a dedicated adapter. File checkpoints are separate.
 

@@ -1,0 +1,218 @@
+//! Real CLI, real SQLite, isolated executable search path. No account or network.
+use serde_json::{Value, json};
+use std::{
+    env, fs,
+    io::{self, BufRead, Write},
+    path::Path,
+    process::{Command, Stdio},
+};
+
+fn emit(packet: Value) {
+    println!("{packet}");
+    io::stdout().flush().unwrap();
+}
+
+fn server() {
+    let scenario = env::var("SCENARIO").unwrap_or_default();
+    let mut input = String::new();
+    let mut turns = 0;
+    for line in io::stdin().lock().lines() {
+        let msg: Value = serde_json::from_str(&line.unwrap()).unwrap();
+        let id = &msg["id"];
+        let method = msg["method"].as_str().unwrap_or("answer");
+        let params = &msg["params"];
+        writeln!(
+            fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open("requests")
+                .unwrap(),
+            "{method}"
+        )
+        .unwrap();
+        let reply = |result: Value| emit(json!({"id":id,"result":result}));
+        match method {
+            "initialize" => reply(json!({})),
+            "initialized" => {}
+            "account/read" => {
+                assert!(env::var_os("OPENAI_API_KEY").is_none());
+                let auth = match scenario.as_str() {
+                    "api" => json!({"type":"apiKey"}),
+                    "signed-out" => Value::Null,
+                    _ => json!({"type":"chatgpt","email":"do-not-store@example.org"}),
+                };
+                let user = if scenario == "switched" {
+                    "new-user"
+                } else {
+                    "test-user"
+                };
+                reply(json!({"account":auth,"requiresOpenaiAuth":true,"userId":user}));
+            }
+            "thread/start" | "thread/resume" => {
+                if method == "thread/resume" {
+                    assert_eq!(params["threadId"], "thread-1");
+                    if scenario == "expired" {
+                        emit(
+                            json!({"id":id,"error":{"code":-32600,"message":"private diagnostic"}}),
+                        );
+                        continue;
+                    }
+                }
+                assert_eq!(params["approvalPolicy"], "on-request");
+                assert_eq!(params["sandbox"], "workspace-write");
+                reply(
+                    json!({"thread":{"id":"thread-1"},"modelProvider":"openai","sandbox":{"type":"workspaceWrite"},
+                    "approvalPolicy":"on-request","approvalsReviewer":"user","cwd":params["cwd"]}),
+                );
+            }
+            "turn/start" => {
+                turns += 1;
+                assert_eq!(turns, 1);
+                input = params["input"][0]["text"].as_str().unwrap().to_owned();
+                reply(json!({"turn":{"id":"t"}}));
+                match input.as_str() {
+                    "approve" | "deny" => {
+                        emit(
+                            json!({"id":"request-9","method":"item/commandExecution/requestApproval",
+                            "params":{"threadId":"thread-1","turnId":"t","itemId":"cmd","command":"echo sample","cwd":"/tmp"}}),
+                        );
+                    }
+                    "steer" => {}
+                    "disconnect" => break,
+                    _ => finish("Hello"),
+                }
+            }
+            "turn/steer" => {
+                assert_eq!(params["expectedTurnId"], "t");
+                reply(json!({}));
+                finish(params["input"][0]["text"].as_str().unwrap());
+            }
+            "answer" => {
+                assert_eq!(id, "request-9");
+                let expected = if input == "approve" {
+                    "accept"
+                } else {
+                    "decline"
+                };
+                assert_eq!(msg["result"]["decision"], expected);
+                finish(expected);
+            }
+            "turn/interrupt" => {
+                assert_eq!(params["turnId"], "t");
+                break;
+            }
+            _ => panic!("unexpected method"),
+        }
+    }
+}
+
+fn finish(text: &str) {
+    let notify = |method: &str, params: Value| emit(json!({"method":method,"params":params}));
+    notify(
+        "item/agentMessage/delta",
+        json!({"threadId":"other","turnId":"t","itemId":"1","delta":"foreign"}),
+    );
+    notify(
+        "item/started",
+        json!({"threadId":"thread-1","turnId":"t","item":{"type":"commandExecution","command":"echo sample"}}),
+    );
+    for chunk in [text, "!"] {
+        notify(
+            "item/agentMessage/delta",
+            json!({"threadId":"thread-1","turnId":"t","itemId":"1","delta":chunk}),
+        );
+    }
+    notify(
+        "item/completed",
+        json!({"threadId":"thread-1","turnId":"t","item":{"id":"1","type":"agentMessage","text":format!("{text}!")}}),
+    );
+    notify(
+        "turn/completed",
+        json!({"threadId":"thread-1","turn":{"id":"t","status":"completed"}}),
+    );
+}
+
+fn run(dir: &Path, scenario: &str, lines: &str, success: bool) -> (String, String) {
+    fs::write(dir.join("requests"), "").unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_char"))
+        .current_dir(dir)
+        .env("PATH", dir)
+        .env("CHAR_HOME", dir.join("profile"))
+        .env("OPENAI_API_KEY", "not-a-key")
+        .env("SCENARIO", scenario)
+        .arg("--details")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(lines.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.success(), success, "{output:?}");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !text.contains("foreign") && !text.contains("private diagnostic"),
+        "{text}"
+    );
+    (text, fs::read_to_string(dir.join("requests")).unwrap())
+}
+
+fn main() {
+    if env::args().nth(1).as_deref() == Some("app-server") {
+        return server();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    fs::copy(
+        env::current_exe().unwrap(),
+        dir.join(format!("codex{}", env::consts::EXE_SUFFIX)),
+    )
+    .unwrap();
+
+    for scenario in ["api", "signed-out"] {
+        let (text, requests) = run(dir, scenario, "hello\n", false);
+        assert!(text.contains("codex login"), "{text}");
+        assert!(!requests.contains("thread/"));
+        let db = rusqlite::Connection::open(dir.join("profile/char.sqlite3")).unwrap();
+        let draft: String = db
+            .query_row("SELECT draft FROM sessions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(draft, "hello");
+    }
+    let (text, requests) = run(dir, "", "hello\n", true);
+    assert_eq!(text.matches("Hello!").count(), 1);
+    assert!(text.contains("echo sample") && requests.contains("thread/start"));
+    let (text, requests) = run(dir, "", "steer\n/steer redirected\n", true);
+    assert!(text.contains("redirected!") && requests.contains("thread/resume"));
+    for (request, decision, expected) in [
+        ("approve", "allow", "accept!"),
+        ("deny", "deny", "decline!"),
+    ] {
+        let (text, _) = run(dir, "", &format!("{request}\n/wait\n/{decision}\n"), true);
+        assert!(
+            text.contains(expected) && text.contains("Allow this command"),
+            "{text}"
+        );
+    }
+    let (_, requests) = run(dir, "", "approve\n/wait\n/stop\n", true);
+    assert!(requests.contains("turn/interrupt"));
+    let (text, requests) = run(dir, "", "approve\n", false);
+    assert!(text.contains("approval expired") && requests.contains("turn/interrupt"));
+    let (_, requests) = run(dir, "switched", "prompt\n", false);
+    assert!(!requests.contains("thread/"));
+    let (_, requests) = run(dir, "expired", "prompt\n", false);
+    assert!(!requests.contains("thread/start") && !requests.contains("turn/start"));
+    run(dir, "", "disconnect\n", false);
+    let (text, requests) = run(dir, "", "/history\n", true);
+    assert!(requests.is_empty() && text.contains("Hello!") && text.contains("disconnected"));
+    println!("Codex CLI integration passed with simulated App Server");
+}
