@@ -50,39 +50,86 @@ pub enum Op {
         id: u32,
     },
 }
-#[derive(Debug, Deserialize)]
-#[serde(tag = "type")]
-pub enum Component {
-    Sidebar,
-    Row,
-    Column,
-    ScrollView,
-    NewChat,
-    SearchField,
+#[derive(Debug, Deserialize, PartialEq)]
+pub struct Component {
+    #[serde(flatten)]
+    pub kind: Kind,
+    #[serde(flatten)]
+    pub style: Style,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct Style {
+    pub height: Option<f32>,
+    pub width: Option<f32>,
+    pub grow: Option<f32>,
+    pub gap: Option<f32>,
+    pub px: Option<f32>,
+    pub pt: Option<f32>,
+    pub radius: Option<f32>,
+    pub fill: Option<Tone>,
+    pub border: bool,
+    pub center: bool,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub enum Tone {
+    Ink,
+    Muted,
+    Accent,
+    Raised,
+    Soft,
+    Rail,
+    Paper,
+    Line,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Clone, Copy)]
+#[serde(rename_all = "kebab-case")]
+pub enum Command {
+    New,
+    Clear,
     ArchiveFilter,
-    WorkspacePicker,
-    Footer,
-    SessionRow {
-        target: String,
-        text: String,
+    Select,
+    Retry,
+    Details,
+    Workspace,
+    Browse,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(tag = "type")]
+pub enum Kind {
+    Sidebar,
+    Box {
+        direction: Option<String>,
+    },
+    ScrollView {
+        #[serde(rename = "rowHeight")]
+        row_height: Option<f32>,
+    },
+    SearchInput,
+    Browser,
+    Pressable {
+        command: Option<Command>,
+        target: Option<String>,
+        label: Option<String>,
         active: bool,
         disabled: bool,
-        status: String,
-    },
-    HostRow {
-        target: String,
-        text: String,
-        status: String,
-    },
-    Button {
-        text: String,
     },
     Text {
         text: String,
-        variant: Option<String>,
+        target: Option<String>,
+        size: Option<f32>,
+        weight: Option<f32>,
+        color: Option<Tone>,
     },
     Icon {
         icon: String,
+        size: Option<f32>,
+        color: Option<Tone>,
     },
 }
 
@@ -96,6 +143,7 @@ pub struct Batch {
 pub enum Message {
     Update(Value),
     Click(u64, u32),
+    Range(u64, u32, usize, usize),
 }
 
 #[derive(Default)]
@@ -196,6 +244,7 @@ pub fn start(
         let mut generation = 0;
         let mut previous = None;
         let mut next_check = Instant::now();
+        let mut pending = None;
         loop {
             if Instant::now() >= next_check {
                 next_check = Instant::now() + Duration::from_millis(250);
@@ -246,14 +295,34 @@ pub fn start(
                     }
                 }
             }
-            let delta = match rx.recv_timeout(next_check.saturating_duration_since(Instant::now()))
-            {
+            let message = pending.take().map(Ok).unwrap_or_else(|| {
+                rx.recv_timeout(next_check.saturating_duration_since(Instant::now()))
+            });
+            let delta = match message {
                 Ok(Message::Update(data)) => {
                     model.merge(&data);
                     data
                 }
                 Ok(Message::Click(g, id)) if g == generation => json!({"click":id}),
-                Ok(Message::Click(..)) | Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Ok(Message::Range(g, id, mut start, mut count)) if g == generation => {
+                    // Skip superseded scroll positions without reordering a click, a model
+                    // change or another viewport's request.
+                    while let Ok(next) = rx.try_recv() {
+                        match next {
+                            Message::Range(other, view, s, c) if (other, view) == (g, id) => {
+                                start = s;
+                                count = c;
+                            }
+                            other => {
+                                pending = Some(other);
+                                break;
+                            }
+                        }
+                    }
+                    json!({"range":{"id":id,"start":start,"count":count}})
+                }
+                Ok(Message::Click(..) | Message::Range(..))
+                | Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             };
             if let Some(worker) = &mut live

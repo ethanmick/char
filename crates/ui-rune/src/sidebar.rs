@@ -3,17 +3,28 @@
 use super::*;
 use crate::shared::*;
 use char_api::client::SessionRef;
-use char_sidebar::{Batch, Component, Message, Op};
+use char_sidebar::{Batch, Command, Component, Kind as Widget, Message, Op, Style, Tone};
 use rune::{Color, Cursor, El, ScrollSpec, TextStyle, Tracked, col, el, icon, row, text_input};
 use rune_embed::{Limits, NodeId, NodeKind, NodeProps, TreeOp, TreeStore};
 use rune_kit_core::glyphs as g;
-use std::{collections::HashMap, sync::mpsc::Sender};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::mpsc::Sender,
+};
 
 #[derive(Default)]
 pub(super) struct Sidebar {
     sender: Option<Sender<Message>>,
     projection: char_chat::sidebar::Projection,
     tree: TreeStore,
+    // Rune tracks presentation changes through cached ancestors. TreeStore retains
+    // text separately so a rename is still a single SetText.
+    nodes: HashMap<NodeId, Tracked<Component>>,
+    // Editors, native folder browsers and their ancestors read live Window state.
+    live: HashSet<NodeId>,
+    search: bool,
+    pub(super) finding: bool,
+    ranges: HashMap<NodeId, std::rc::Rc<Cell<(usize, usize)>>>,
     // Private titles are absent from the worker tree. Track them separately
     // so even an unchanged JSX subtree observes a new saved draft preview.
     draft_titles: HashMap<SessionRef, Tracked<String>>,
@@ -90,55 +101,76 @@ impl Sidebar {
             return false;
         }
         let mut ops = Vec::with_capacity(batch.ops.len());
+        let mut updates = Vec::new();
+        let mut structural = batch.mount;
         for op in batch.ops {
             match op {
-                Op::Insert { parent: 0, id, .. } => ops.push(TreeOp::SetRoot {
-                    id: Some(NodeId(id)),
-                }),
-                Op::Insert { parent, id, index } => ops.push(TreeOp::InsertChild {
-                    parent: NodeId(parent),
-                    child: NodeId(id),
-                    index,
-                }),
+                Op::Insert { parent: 0, id, .. } => {
+                    structural = true;
+                    ops.push(TreeOp::SetRoot {
+                        id: Some(NodeId(id)),
+                    });
+                }
+                Op::Insert { parent, id, index } => {
+                    structural = true;
+                    ops.push(TreeOp::InsertChild {
+                        parent: NodeId(parent),
+                        child: NodeId(id),
+                        index,
+                    });
+                }
                 Op::Move { parent, id, index } => ops.push(TreeOp::MoveChild {
                     parent: NodeId(parent),
                     child: NodeId(id),
                     index,
                 }),
-                Op::Remove { id } => ops.push(TreeOp::Remove {
-                    id: NodeId(id),
-                    recursive: true,
-                }),
+                Op::Remove { id } => {
+                    structural = true;
+                    ops.push(TreeOp::Remove {
+                        id: NodeId(id),
+                        recursive: true,
+                    });
+                }
                 Op::Text { id, text } => ops.push(TreeOp::SetText {
                     id: NodeId(id),
                     text,
                 }),
                 Op::Create { id, node } => {
-                    let Some((tag, kind, props)) = native(node) else {
+                    let Some(kind) = validate(&node) else {
                         return false;
                     };
+                    let mut props = NodeProps::default();
+                    if let Widget::Text { text, .. } = &node.kind {
+                        props.text = Some(text.clone());
+                    }
                     ops.push(TreeOp::Create {
                         id: NodeId(id),
-                        key: Some(tag.into()),
+                        key: None,
                         kind,
                         props,
                     });
+                    updates.push((NodeId(id), node));
                 }
                 Op::Props { id, node } => {
-                    let Some((tag, _, props)) = native(node) else {
-                        return false;
-                    };
                     let id = NodeId(id);
-                    if self.tree.node_key(id) != Some(tag) {
-                        ops.push(TreeOp::SetKey {
+                    if validate(&node).is_none()
+                        || self.nodes.get(&id).is_none_or(|old| {
+                            std::mem::discriminant(&old.kind) != std::mem::discriminant(&node.kind)
+                        })
+                    {
+                        return false;
+                    }
+                    if let Widget::Text { text, .. } = &node.kind {
+                        ops.push(TreeOp::SetText {
                             id,
-                            key: Some(tag.into()),
+                            text: text.clone(),
                         });
                     }
-                    ops.push(TreeOp::SetProps { id, props });
+                    updates.push((id, node));
                 }
             }
         }
+        // Stage typed presentation data until the retained tree accepts the entire patch.
         if batch.mount {
             let mut tree = TreeStore::new(Limits {
                 max_depth: 32,
@@ -147,90 +179,191 @@ impl Sidebar {
                 ..Default::default()
             });
             if tree.apply_ops(&ops).is_err()
-                || tree.root().and_then(|id| tree.node_key(id)) != Some("Sidebar")
+                || !updates
+                    .iter()
+                    .any(|(id, n)| Some(*id) == tree.root() && matches!(n.kind, Widget::Sidebar))
             {
                 return false;
             }
             self.tree = tree;
             self.generation = batch.generation;
-            true
-        } else {
-            self.tree.apply_ops(&ops).is_ok()
+            self.nodes.clear();
+            self.ranges.clear();
+        } else if self.tree.apply_ops(&ops).is_err() {
+            return false;
         }
+        for (id, node) in updates {
+            if let Some(old) = self.nodes.get_mut(&id) {
+                Tracked::set(old, node);
+            } else {
+                self.nodes.insert(id, Tracked::new(node));
+            }
+        }
+        if structural {
+            self.live.clear();
+            self.search = false;
+            self.nodes.retain(|id, _| self.tree.contains(*id));
+            self.ranges.retain(|id, _| self.tree.contains(*id));
+            for (&id, node) in &self.nodes {
+                match node.kind {
+                    Widget::SearchInput | Widget::Browser => {
+                        self.search |= matches!(node.kind, Widget::SearchInput);
+                        let mut next = Some(id);
+                        while let Some(key) = next {
+                            self.live.insert(key);
+                            next = self.tree.parent_of(key);
+                        }
+                    }
+                    Widget::ScrollView { .. } => {
+                        self.ranges
+                            .entry(id)
+                            .or_insert_with(|| std::rc::Rc::new(Cell::new((0, 60))));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if self.search {
+            self.finding = false;
+        }
+        true
     }
 }
 
-// Keep the native presentation values in the same retained record as the node.
-// Text-bearing controls are leaves so renames use Rune's SetText fast path.
-fn native(node: Component) -> Option<(&'static str, NodeKind, NodeProps)> {
-    use Component::*;
-    let mut p = NodeProps::default();
-    let (tag, kind) = match node {
-        Sidebar => ("Sidebar", NodeKind::Col),
-        ScrollView => ("ScrollView", NodeKind::Col),
-        Row => ("Row", NodeKind::Row),
-        Column => ("Column", NodeKind::Col),
-        NewChat => ("NewChat", NodeKind::Box),
-        ArchiveFilter => ("ArchiveFilter", NodeKind::Box),
-        SearchField => ("SearchField", NodeKind::Box),
-        WorkspacePicker => ("WorkspacePicker", NodeKind::Box),
-        Footer => ("Footer", NodeKind::Box),
-        SessionRow {
+fn glyph(name: &str) -> Option<&'static rune::Icon> {
+    Some(match name {
+        "new" => &PEN,
+        "chat" => &BUBBLE,
+        "archive" => &ARCHIVE,
+        "close" => &g::CLOSE,
+        "folder" => &g::FOLDER,
+        "search" => &g::SEARCH,
+        "ember" => &EMBER,
+        "terminal" => &TERMINAL,
+        "branch" => &BRANCH,
+        _ => return None,
+    })
+}
+
+fn validate(node: &Component) -> Option<NodeKind> {
+    let s = &node.style;
+    if [s.width, s.grow, s.gap, s.px, s.pt, s.radius]
+        .into_iter()
+        .flatten()
+        .any(|v| !(0.0..=4096.).contains(&v))
+        || s.height.is_some_and(|v| !(0.0..=16_000_000.).contains(&v))
+    {
+        return None;
+    }
+    let size_ok = |size: &Option<f32>| size.is_none_or(|n| (1.0..=128.).contains(&n));
+    Some(match &node.kind {
+        Widget::Sidebar => NodeKind::Col,
+        Widget::Box { direction: None } => NodeKind::Col,
+        Widget::Box { direction: Some(d) } if d == "row" => NodeKind::Row,
+        Widget::Box { direction: Some(d) } if d == "column" => NodeKind::Col,
+        Widget::ScrollView { row_height }
+            if row_height.is_none_or(|h| (16.0..=512.).contains(&h)) =>
+        {
+            NodeKind::Col
+        }
+        Widget::Text { size, weight, .. }
+            if size_ok(size) && weight.is_none_or(|w| (1.0..=1000.).contains(&w)) =>
+        {
+            NodeKind::Text
+        }
+        Widget::Icon { icon, size, .. } if glyph(icon).is_some() && size_ok(size) => NodeKind::Box,
+        Widget::SearchInput | Widget::Browser => NodeKind::Box,
+        Widget::Pressable {
+            command,
             target,
-            text,
-            active,
-            disabled,
-            status,
+            label,
+            ..
         } => {
-            p.test_id = Some(target);
-            p.text = Some(text);
-            p.label = Some(status);
-            p.font_weight = Some(if active { 540. } else { 420. });
-            p.disabled = disabled;
-            ("SessionRow", NodeKind::Text)
+            if matches!(
+                command,
+                Some(
+                    Command::Select
+                        | Command::Workspace
+                        | Command::Retry
+                        | Command::Details
+                        | Command::Browse
+                )
+            ) && target.as_ref().is_none_or(|v| v.is_empty())
+            {
+                return None;
+            }
+            if *command != Some(Command::Select)
+                && label.as_ref().is_none_or(|v| v.trim().is_empty())
+            {
+                return None;
+            }
+            NodeKind::Row
         }
-        HostRow {
-            target,
-            text,
-            status,
-        } => {
-            p.test_id = Some(target);
-            p.text = Some(text);
-            p.label = Some(status);
-            ("HostRow", NodeKind::Text)
-        }
-        Button { text } => {
-            p.text = Some(text);
-            ("Button", NodeKind::Text)
-        }
-        Text { text, variant } => {
-            p.text = Some(text);
-            (
-                match variant.as_deref() {
-                    Some("heading") => "Heading",
-                    Some("section") => "Section",
-                    None | Some("muted") => "Text",
-                    _ => return None,
-                },
-                NodeKind::Text,
-            )
-        }
-        Icon { icon } => (
-            match icon.as_str() {
-                "chat" => "chat",
-                "folder" => "folder",
-                "search" => "search",
-                "new" => "new",
-                _ => return None,
-            },
-            NodeKind::Box,
-        ),
-    };
-    Some((tag, kind, p))
+        _ => return None,
+    })
+}
+
+fn color(t: &Theme, tone: Tone) -> Color {
+    match tone {
+        Tone::Ink => t.ink,
+        Tone::Muted => t.muted,
+        Tone::Accent => t.accent,
+        Tone::Raised => t.raised,
+        Tone::Soft => t.soft,
+        Tone::Rail => t.rail,
+        Tone::Paper => t.paper,
+        Tone::Line => t.line,
+    }
+}
+
+fn styled(mut e: El, t: &Theme, s: &Style) -> El {
+    if let Some(v) = s.height {
+        e = e.h(v)
+    }
+    if let Some(v) = s.width {
+        e = e.w(v)
+    }
+    if let Some(v) = s.grow {
+        e = e.grow(v).min_w(0.).min_h(0.)
+    }
+    if let Some(v) = s.gap {
+        e = e.gap(v)
+    }
+    if let Some(v) = s.px {
+        e = e.px(v)
+    }
+    if let Some(v) = s.pt {
+        e = e.pt(v)
+    }
+    if let Some(v) = s.radius {
+        e = e.radius(v)
+    }
+    if let Some(v) = s.fill {
+        e = e.fill(color(t, v))
+    }
+    if s.border {
+        e = e.border(1., t.line)
+    }
+    if s.center {
+        e = e.center_y()
+    }
+    e
+}
+
+fn search(w: &Window, t: &Theme) -> El {
+    text_input(&w.search, TextStyle::new(13., 420.))
+        .key("search")
+        .label("Search chats")
+        .grow(1.)
+        .min_w(0.)
+        .color(t.ink)
+        .placeholder("Search chats", t.muted)
+        .on_edit(|w: &mut Window| &mut w.search)
+        .on_input_change(|w: &mut Window, _| w.sync_sidebar())
 }
 
 pub(super) fn render(w: &Window, t: &Theme, width: f32) -> El {
-    let tree = &w.sidebar.tree;
+    let side = &w.sidebar;
     let mut rail = col()
         .key("sidebar")
         .h_full()
@@ -239,394 +372,289 @@ pub(super) fn render(w: &Window, t: &Theme, width: f32) -> El {
         .px(12.)
         .gap(4.)
         .child(row().h(50.).window_drag());
-    if let Some(root) = tree.root() {
-        for &id in tree.children_of(root).unwrap_or_default() {
-            rail = rail.child(match tree.node_key(id) {
-                Some("ArchiveFilter") => archive_filter(w, t),
-                Some("SearchField") => search(w, t),
-                Some("NewChat") => new_chat(w, t),
-                // Cmd+F can close the picker before React's next commit. Mount
-                // the same native editor immediately so focus and the first
-                // keystroke never land in the composer during that round trip.
-                Some("WorkspacePicker") if !w.choosing => search(w, t),
-                Some("WorkspacePicker") => picker(w, t),
-                _ => cached(w, t, id),
-            });
+    if let Some(root) = side.tree.root() {
+        // Cmd+F can dismiss the picker before the worker's commit arrives.
+        if !side.search && !w.choosing && side.finding {
+            rail = rail.child(row().h(34.).child(search(w, t)));
+        }
+        for &id in side.tree.children_of(root).unwrap_or_default() {
+            rail = rail.child(cached(w, t, id, false));
         }
     } else {
-        // Keyboard commands work during the initial asynchronous mount.
-        rail = rail.child(new_chat(w, t)).child(if w.choosing {
-            picker(w, t)
-        } else {
-            search(w, t)
-        });
+        rail = rail.child(
+            t.button("new", "New chat")
+                .child(label("New chat", 13., 540., t.ink))
+                .on_press(Window::new_chat),
+        );
+        if !w.choosing {
+            rail = rail.child(row().h(34.).child(search(w, t)))
+        }
     }
     rail
 }
 
-fn cached(w: &Window, t: &Theme, id: NodeId) -> El {
-    let side = &w.sidebar;
-    let tree = &side.tree;
-    let tag = tree.node_key(id).unwrap_or_default();
-    let Some(p) = tree.props_of(id) else {
-        return el();
-    };
-    let target = p.test_id.as_deref().unwrap_or_default();
-    let key = match tag {
-        "SessionRow" => format!("session-{target}"),
-        "HostRow" => format!("host-{target}"),
-        "ScrollView" => "sessions".into(),
-        _ => format!("sidebar-{}", id.0),
-    };
-    // A draft can be nested under any number of custom rows and columns.
-    // Regions propagate the leaf's tracked reads through those ancestors.
-    rune::region_with(
-        key,
-        (side.generation, id.0, tree.subtree_version(id), t.dark),
-        || {
-            let text = p.text.as_deref().unwrap_or_default();
-            match tag {
-                "ScrollView" | "Column" | "Row" => {
-                    let mut list = match tag {
-                        "ScrollView" => col()
-                            .grow(1.)
-                            .min_h(0.)
-                            .scroll(ScrollSpec::default())
-                            .gap(3.),
-                        "Column" => col().gap(4.),
-                        _ => row().gap(6.).center_y(),
-                    };
-                    for &child in tree.children_of(id).unwrap_or_default() {
-                        list = list.child(cached(w, t, child));
-                    }
-                    list
-                }
-                "HostRow" => w
+fn session_ref(target: &str) -> Option<SessionRef> {
+    let (runtime, session) = target.rsplit_once('-')?;
+    Some(SessionRef {
+        runtime: runtime.parse().ok()?,
+        session: session.parse().ok()?,
+    })
+}
+
+fn title(side: &Sidebar, id: NodeId, target: Option<&str>, active: bool) -> String {
+    let text = side
+        .tree
+        .props_of(id)
+        .and_then(|p| p.text.as_deref())
+        .unwrap_or_default();
+    if !active
+        && text == "Draft"
+        && let Some(saved) = target
+            .and_then(session_ref)
+            .and_then(|id| side.draft_titles.get(&id))
+    {
+        return saved.to_string();
+    }
+    text.to_owned()
+}
+
+fn bound_title(side: &Sidebar, id: NodeId, target: &str, active: bool) -> Option<String> {
+    if let Widget::Text {
+        target: Some(key), ..
+    } = &side.nodes.get(&id)?.kind
+        && key == target
+    {
+        return Some(title(side, id, Some(target), active));
+    }
+    side.tree
+        .children_of(id)?
+        .iter()
+        .find_map(|&child| bound_title(side, child, target, active))
+}
+
+fn dispatch(w: &mut Window, tx: &mut Tx, command: Command, target: &str) {
+    match command {
+        Command::New => w.new_chat(tx),
+        Command::Clear => {
+            w.search = TextEdit::new("");
+            w.sync_sidebar();
+            tx.focus("search", false);
+        }
+        Command::ArchiveFilter => {
+            w.archived = !w.archived;
+            w.sync_sidebar();
+        }
+        Command::Select => {
+            let Some(id) = session_ref(target) else {
+                return;
+            };
+            if w.chat.hosts.iter().any(|h| h.id == id.runtime && h.online)
+                && w.chat.threads.iter().any(|c| c.id == id)
+            {
+                w.drawer = false;
+                w.chat.select(id);
+                tx.focus("input", false);
+            }
+        }
+        Command::Workspace => {
+            if w.choosing
+                && let Some((host, workspace)) = target.split_once('/')
+                && let Some(h) = w
                     .chat
                     .hosts
                     .iter()
-                    .enumerate()
-                    .find(|(_, h)| h.id.to_string() == target)
-                    .map_or_else(el, |(index, h)| host_row(w, t, index, h)),
-                "SessionRow" => session(w, t, p, target, text.to_owned()),
-                "Heading" => row()
-                    .pt(19.)
-                    .pb(6.)
-                    .px(10.)
-                    .child(label(text, 12., 560., t.muted).truncate()),
-                "Section" => row().px(10.).h(32.).center_y().child(
-                    label(text, 12., 560., t.muted)
-                        .min_w(0.)
-                        .grow(1.)
-                        .truncate(),
-                ),
-                "Text" => label(text, 13., 420., t.muted).px(10.).truncate(),
-                "Button" => {
-                    let generation = side.generation;
-                    t.button(format!("sidebar-{}", id.0), text)
-                        .px(10.)
-                        .child(label(text, 13., 520., t.ink).grow(1.).min_w(0.).truncate())
-                        .on_press(move |w: &mut Window| {
-                            if let Some(tx) = &w.sidebar.sender {
-                                let _ = tx.send(Message::Click(generation, id.0));
-                            }
-                        })
-                }
-                "Footer" => footer(t),
-                "chat" | "folder" | "new" | "search" => icon(
-                    match tag {
-                        "chat" => &BUBBLE,
-                        "folder" => &g::FOLDER,
-                        "new" => &PEN,
-                        _ => &g::SEARCH,
-                    },
-                    16.,
-                )
-                .color(t.muted),
-                _ => el(),
-            }
-        },
-    )
-}
-fn archive_filter(w: &Window, t: &Theme) -> El {
-    let (heading, name, glyph) = if w.archived {
-        ("Archived", "Show chats", &BUBBLE)
-    } else {
-        ("Chats", "Show archived chats", &ARCHIVE)
-    };
-    row()
-        .pt(10.)
-        .px(10.)
-        .center_y()
-        .child(label(heading, 12., 560., t.muted))
-        .child(spacer())
-        .child(
-            t.icon_button("archive-filter", name, glyph)
-                .on_press(|w: &mut Window| {
-                    w.archived = !w.archived;
-                    w.sync_sidebar();
-                }),
-        )
-}
-
-fn search(w: &Window, t: &Theme) -> El {
-    let search = text_input(&w.search, TextStyle::new(13., 420.))
-        .key("search")
-        .label("Search chats")
-        .grow(1.)
-        .min_w(0.)
-        .color(t.ink)
-        .placeholder("Search chats", t.muted)
-        .on_edit(|w: &mut Window| &mut w.search)
-        .on_input_change(|w: &mut Window, _| w.sync_sidebar());
-    let mut find = row()
-        .h(34.)
-        .center_y()
-        .gap(8.)
-        .px(10.)
-        .radius(8.)
-        .child(icon(&g::SEARCH, 16.).color(t.muted))
-        .child(search);
-    if !w.search.text.is_empty() {
-        find = find.child(
-            t.icon_button("clear", "Clear search", &g::CLOSE)
-                .size(22., 22.)
-                .on_press(|w: &mut Window| {
-                    w.search = TextEdit::new("");
-                    w.sync_sidebar()
-                }),
-        );
-    }
-    find
-}
-fn new_chat(w: &Window, t: &Theme) -> El {
-    t.button("new", if w.choosing { "Cancel" } else { "New chat" })
-        .h(36.)
-        .fill(t.raised)
-        .border(1., t.line)
-        .shadow(1., 2., Color::srgb(0).alpha(0.035))
-        .gap(9.)
-        .px(10.)
-        .child(icon(if w.choosing { &g::CLOSE } else { &PEN }, 17.).color(t.ink))
-        .child(label(
-            if w.choosing { "Cancel" } else { "New chat" },
-            13.,
-            540.,
-            t.ink,
-        ))
-        .child(spacer())
-        .child(label("⌘N", 12., 440., t.muted))
-        .on_press(Window::new_chat)
-}
-fn footer(t: &Theme) -> El {
-    row()
-        .px(9.)
-        .h(56.)
-        .center_y()
-        .gap(6.)
-        .child(icon(&EMBER, 22.))
-        .child(label("Char", 14., 640., t.ink))
-}
-fn host_row(w: &Window, t: &Theme, index: usize, host: &char_chat::Host) -> El {
-    let runtime = host.id;
-    let mut group = row()
-        .key(format!("host-{runtime}"))
-        .px(10.)
-        .h(32.)
-        .center_y()
-        .gap(6.)
-        .child(
-            label(&host.name, 12., 560., t.muted)
-                .grow(1.)
-                .min_w(0.)
-                .truncate(),
-        );
-    if !host.online {
-        group = if w.chat.stopped_owner(runtime) {
-            group.child(
-                t.button("local-stopped", "Show why local work stopped")
-                    .help("Show why local work stopped")
-                    .child(label("Stopped · Details", 12., 520., t.accent))
-                    .on_press(move |w: &mut Window| {
-                        if w.chat.selected.is_none_or(|id| id.runtime != runtime) {
-                            w.chat.show_stopped_owner(runtime);
-                        }
-                        w.drawer = false;
-                        w.details = true;
-                    }),
-            )
-        } else if host.error.is_some() {
-            group.child(
-                t.button(
-                    format!("retry-{index}"),
-                    format!("Reconnect to {}", host.name),
-                )
-                .help("Offline · Retry connection")
-                .child(label("Offline · Retry", 12., 520., t.accent))
-                .on_press(move |w: &mut Window| w.chat.retry(runtime)),
-            )
-        } else {
-            group.child(label("Connecting…", 12., 440., t.muted))
-        };
-    }
-    group
-}
-fn picker(w: &Window, t: &Theme) -> El {
-    let mut list = col()
-        .grow(1.)
-        .min_h(0.)
-        .key("sessions")
-        .scroll(ScrollSpec::default())
-        .gap(3.);
-    for (index, host) in w.chat.hosts.iter().enumerate() {
-        let runtime = host.id;
-        list = list.child(host_row(w, t, index, host));
-        for ws in &host.workspaces {
-            let id = ws.id;
-            let path = ws.path.display().to_string();
-            let name = host.workspace_name(&ws.path);
-            let mut button = t
-                .button(
-                    format!("workspace-{}", id.workspace),
-                    format!("New chat on {} in {path}", host.name),
-                )
-                .help(path.clone())
-                .px(10.)
-                .h(35.)
-                .gap(9.)
-                .child(icon(&g::FOLDER, 16.).color(t.muted))
-                .child(
-                    label(name, 13., 420., if host.online { t.ink } else { t.muted })
-                        .grow(1.)
-                        .min_w(0.)
-                        .truncate(),
-                );
-            if host.online {
-                button = button.on_press(move |w: &mut Window| w.chat.create(id));
-            } else {
-                button = button.cursor(Cursor::Default).focusable(false);
-            }
-            list = list.child(button);
-        }
-        if index == 0 && host.online {
-            list = list.child(
-                t.button("other-folder", "Choose another folder on this Mac")
-                    .px(10.)
-                    .gap(9.)
-                    .child(icon(&g::FOLDER, 16.).color(t.muted))
-                    .child(label("Other folder…", 13., 420., t.ink).grow(1.))
-                    .on_press(Window::local_folder),
-            );
-        } else if host.online {
-            list = list.child(
-                t.button(
-                    format!("browse-{runtime}"),
-                    format!("Browse folders on {}", host.name),
-                )
-                .px(10.)
-                .gap(9.)
-                .child(icon(&g::FOLDER, 16.).color(t.muted))
-                .child(label("Browse folders…", 13., 420., t.ink).grow(1.))
-                .on_press(move |w: &mut Window| w.chat.browse(runtime, None)),
-            );
-        }
-    }
-    if w.choosing && w.chat.browsing.is_some() {
-        list = folder_list::<Window>(&w.chat, t);
-    }
-    col()
-        .grow(1.)
-        .min_h(0.)
-        .gap(4.)
-        .child(
-            row().px(10.).h(34.).center_y().child(
-                label(
-                    w.chat
-                        .browsing
-                        .as_ref()
-                        .and_then(|(id, _)| w.chat.hosts.iter().find(|h| h.id == *id))
-                        .map_or("Choose a workspace", |h| h.name.as_str()),
-                    13.,
-                    540.,
-                    t.ink,
-                )
-                .truncate(),
-            ),
-        )
-        .child(el().h(3.))
-        .child(list)
-}
-fn session(w: &Window, t: &Theme, p: &NodeProps, target: &str, mut title: String) -> El {
-    let Some((host, session)) = target
-        .split_at_checked(36)
-        .and_then(|(a, b)| b.strip_prefix('-').map(|b| (a, b)))
-    else {
-        return el();
-    };
-    let (Ok(runtime), Ok(session)) = (host.parse(), session.parse()) else {
-        return el();
-    };
-    let id = SessionRef { runtime, session };
-    let active = p.font_weight == Some(540.);
-    // Keep saved drafts distinguishable off the active row without passing
-    // unsent text to JSX.
-    if !active
-        && title == "Draft"
-        && let Some(saved) = w.sidebar.draft_titles.get(&id)
-    {
-        title = saved.to_string();
-    }
-    let state = p.label.as_deref().unwrap_or_default();
-    let mut entry = t
-        .button(format!("session-{id}"), title.clone())
-        .help_when_truncated(title.clone())
-        .px(10.)
-        .h(35.)
-        .gap(9.)
-        .fill(if active { t.soft } else { t.rail })
-        .child(icon(&BUBBLE, 16.).color(if active { t.ink } else { t.muted }))
-        .child(
-            label(title, 13., if active { 540. } else { 420. }, t.ink)
-                .truncate()
-                .grow(1.)
-                .min_w(0.),
-        );
-
-    let status = match state {
-        "review" => Some("Review"),
-        "working" => Some("Working"),
-        "stopped" => Some("Stopped"),
-        _ => None,
-    };
-    if p.disabled {
-        entry = entry.opacity(0.58).focusable(false).cursor(Cursor::Default);
-    } else if let Some(st) = status {
-        entry = entry.child(label(
-            st,
-            11.,
-            520.,
-            if state != "stopped" {
-                t.accent
-            } else {
-                t.muted
-            },
-        ));
-    } else if state == "unread" {
-        entry = entry.child(el().size(7., 7.).radius(4.).fill(t.accent));
-    }
-    if !p.disabled {
-        entry = entry.on_press(move |w: &mut Window, tx: &mut Tx| {
-            if !w.chat.hosts.iter().any(|h| h.id == id.runtime && h.online)
-                || !w.chat.threads.iter().any(|c| c.id == id)
+                    .find(|h| h.online && h.id.to_string() == host)
+                && let Some(ws) = h
+                    .workspaces
+                    .iter()
+                    .find(|ws| ws.id.workspace.to_string() == workspace)
             {
-                return;
+                w.chat.create(ws.id)
             }
-            w.drawer = false;
-            w.chat.select(id);
-            tx.focus("input", false);
-        });
+        }
+        _ => {
+            let Some((i, h)) = w
+                .chat
+                .hosts
+                .iter()
+                .enumerate()
+                .find(|(_, h)| h.id.to_string() == target)
+            else {
+                return;
+            };
+            let runtime = h.id;
+            match command {
+                Command::Browse if w.choosing && h.online => {
+                    if i == 0 {
+                        w.local_folder(tx)
+                    } else {
+                        w.chat.browse(runtime, None)
+                    }
+                }
+                Command::Retry if !h.online && h.error.is_some() => w.chat.retry(runtime),
+                Command::Details if w.chat.stopped_owner(runtime) => {
+                    if w.chat.selected.is_none_or(|id| id.runtime != runtime) {
+                        w.chat.show_stopped_owner(runtime)
+                    }
+                    w.drawer = false;
+                    w.details = true;
+                }
+                _ => {}
+            }
+        }
     }
-    entry
+}
+
+fn visible_range(offset: f32, height: f32, pitch: f32) -> (usize, usize) {
+    // Move in blocks. Keep at least one block above and below the viewport.
+    let first = (offset / pitch).floor() as usize;
+    let visible = (height / pitch).ceil() as usize + 1;
+    ((first / 12).saturating_sub(1) * 12, (visible + 36).max(60))
+}
+
+fn cached(w: &Window, t: &Theme, id: NodeId, selected: bool) -> El {
+    let side = &w.sidebar;
+    let tree = &side.tree;
+    let key = format!("sidebar-{}", id.0);
+    let Some(node) = side.nodes.get(&id) else {
+        return el();
+    };
+    let key = if let Widget::Pressable {
+        command, target, ..
+    } = &node.kind
+    {
+        let target = target.as_deref().unwrap_or_default();
+        match command {
+            Some(Command::New) => "new".into(),
+            Some(Command::Clear) => "clear".into(),
+            Some(Command::ArchiveFilter) => "archive-filter".into(),
+            Some(Command::Select) => format!("session-{target}"),
+            Some(Command::Workspace) => format!("workspace-{target}"),
+            Some(Command::Details) => "local-stopped".into(),
+            Some(Command::Retry) => format!("retry-{target}"),
+            Some(Command::Browse) => format!("browse-{target}"),
+            _ => key.clone(),
+        }
+    } else {
+        key
+    };
+    let build = || {
+        let mut active = selected;
+        let mut result = match &node.kind {
+            Widget::Box { direction } if direction.as_deref() == Some("row") => row(),
+            Widget::Box { .. } => col(),
+            Widget::Text {
+                target,
+                size,
+                weight,
+                color: tint,
+                ..
+            } => {
+                let strong = active && target.is_some();
+                label(
+                    title(side, id, target.as_deref(), active),
+                    size.unwrap_or(13.),
+                    weight.unwrap_or(if strong { 540. } else { 420. }),
+                    color(t, tint.unwrap_or(Tone::Muted)),
+                )
+                .truncate()
+            }
+            Widget::Icon {
+                icon: name,
+                size,
+                color: tint,
+            } => {
+                let e = icon(glyph(name).unwrap(), size.unwrap_or(16.));
+                if name == "ember" {
+                    e
+                } else {
+                    e.color(color(
+                        t,
+                        tint.unwrap_or(if active { Tone::Ink } else { Tone::Muted }),
+                    ))
+                }
+            }
+            Widget::SearchInput => search(w, t),
+            Widget::Browser => folder_list::<Window>(&w.chat, t),
+            Widget::ScrollView { row_height } => {
+                let mut list = col()
+                    .key(key.clone())
+                    .grow(1.)
+                    .min_h(0.)
+                    .scroll(ScrollSpec::default())
+                    .gap(3.);
+                if let Some(pitch) = *row_height
+                    && let Some(sender) = side.sender.clone()
+                {
+                    let generation = side.generation;
+                    let previous = side.ranges[&id].clone();
+                    list = list.on_scroll_offset(move |at| {
+                        let range = visible_range(at.offset[1], at.viewport[1], pitch);
+                        if previous.replace(range) != range {
+                            let _ = sender.send(Message::Range(generation, id.0, range.0, range.1));
+                        }
+                    });
+                }
+                list
+            }
+            Widget::Pressable {
+                command,
+                target,
+                label,
+                active: is_active,
+                disabled,
+            } => {
+                active = *is_active;
+                let target = target.clone().unwrap_or_default();
+                let name = label
+                    .clone()
+                    .or_else(|| bound_title(side, id, &target, active))
+                    .unwrap_or_else(|| "Select chat".into());
+                let mut button = t
+                    .button(key.clone(), name.clone())
+                    .help_when_truncated(name);
+                if *disabled {
+                    button = button
+                        .opacity(0.58)
+                        .focusable(false)
+                        .cursor(Cursor::Default)
+                } else if let Some(action) = *command {
+                    button = button.on_press(move |w: &mut Window, tx: &mut Tx| {
+                        dispatch(w, tx, action, &target)
+                    });
+                } else {
+                    let generation = side.generation;
+                    button = button.on_press(move |w: &mut Window| {
+                        if let Some(sender) = &w.sidebar.sender {
+                            let _ = sender.send(Message::Click(generation, id.0));
+                        }
+                    });
+                }
+                button
+            }
+            Widget::Sidebar => return el(),
+        };
+        for &child in tree.children_of(id).unwrap_or_default() {
+            result = result.child(cached(w, t, child, active));
+        }
+        styled(result, t, &node.style)
+    };
+    if side.live.contains(&id) {
+        build()
+    } else {
+        rune::region_with(
+            key.clone(),
+            (
+                side.generation,
+                id.0,
+                tree.subtree_version(id),
+                Tracked::version(node),
+                t.dark,
+                selected,
+            ),
+            build,
+        )
+    }
 }
 
 #[cfg(test)]
