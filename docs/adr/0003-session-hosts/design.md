@@ -1,0 +1,68 @@
+# Controlling a Mac mini session from two Macs
+
+Implementation proposal for [ADR 0003](README.md). Keep the laptop’s local runtime embedded while the same client controls a headless runtime on the Mini.
+
+## Starting point
+
+At `84cdf92`, the [desktop client API](../../../crates/api/src/client.rs) sends requests to one in-process worker. It uses bare session IDs, creates sessions from a local path and returns the session list with the selected session. The [worker](../../../crates/host/src/worker.rs) chooses or creates a session on connect, publishes to one observer and exits when its request channel disconnects. The [CLI](../../../apps/cli/src/main.rs) opens the profile and drives its own runtime directly.
+
+Share the typed operations across native and remote clients. Keep channel handles, callbacks, local filesystem paths and wire encoding behind their respective adapters. Make the owning process responsible for the work loop. Disconnecting an observer only releases that subscription.
+
+## 1. Route application operations locally
+
+Persist an opaque runtime ID on first profile open. Resolve legacy bare IDs only within their originating profile. Keep endpoint addresses and display names in a client directory keyed by runtime ID.
+
+```rust
+struct SessionRef { runtime: RuntimeId, session: SessionId }
+struct WorkspaceRef { runtime: RuntimeId, workspace: WorkspaceId }
+```
+
+Use an asynchronous application client in both the CLI and desktop. List hosts and sessions independently of opening a session. Connecting to a host must never create a conversation. Route requests, errors and updates by reference. Keep selection, scrolling and provisional edits on each device. Exercise two isolated profiles through in-process adapters first.
+
+Default new work to this Mac on first launch. After host selection, list the existing checkouts registered with that runtime. The client sends a workspace reference. The runtime resolves it to an authorized local directory for the harness, file reads and diffs. For older sessions recover the original folder from a verified binding or ask the owner to choose it. Never default to the service’s working directory. Uncommitted laptop changes stay on the laptop.
+
+## 2. Make concurrent actions safe before accepting a second client
+
+| When | Required state and behavior |
+| --- | --- |
+| Sending a mutation | Generate an operation ID before sending. Retain it across retries. Store the receipt and resulting reference with the accepted change. Return the recorded result on an identical retry and reject conflicting reuse. |
+| Starting work | Assign a run ID before publishing active work. Require it for steering and Stop. Keep runtime acceptance separate from harness acceptance. Reconcile uncertain delivery before retrying the harness. |
+| Asking for approval | Identify each pending request within the run. Accept a decision only for that live request. Consume it once and notify all observers. |
+| Saving or sending a draft | Compare the expected draft version independently of streaming revisions. Clear only the submitted version. Preserve unsent text for review on conflict. |
+
+Return a consistent snapshot with the session revision, current run, pending request, draft version and a page of history. Subscribe from that revision. For the first implementation, refresh the snapshot on a gap or reconnect. A subscription that has already missed changes must signal a gap. Replay can be added later. Bound each observer’s queue and refresh slow viewers independently of execution.
+
+## 3. Expose the application through an optional server
+
+Keep the application client independent of JSON-RPC. Its native implementation passes Rust values directly to the runtime. The remote implementation maps queries and commands to versioned JSON-RPC requests and observations to notifications. Return a receipt for accepted work and observe completion separately. Use a stable operation ID across retries even when the RPC request ID changes.
+
+Offer the same server adapter in two places. An embedded owner can enable a private Unix socket for other clients while continuing to use native calls itself. The proposed `char serve` CLI entry point opens a profile, drives the same runtime and exposes the socket without a UI. Run it under OS supervision on the Mini so it survives terminal, window and SSH disconnects.
+
+Acquire the profile lock before starting a runtime. If another process holds it, attach to its verified endpoint or report that the profile is in use. Offer to retry or direct the user to enable sharing in the owning app. A client configured to attach to an existing server must never fall back to opening its own runtime when the server is offline.
+
+## 4. Connect over SSH
+
+Configure the Mini’s SSH destination once. Open a bridge over SSH standard I/O to the existing socket on the Mini. Only the bridge exits on disconnect. Bind the expected runtime ID at setup after SSH host verification. Require no public Char listener or central account.
+
+Use the same handshake over the private socket and SSH bridge. Exchange runtime identity, supported protocol versions and capabilities before enabling commands. Choose a common version and expose only supported actions. Reject unexpected identities or incompatible versions. Keep other hosts available and identify which endpoint needs attention.
+
+## 5. Schedule on the Mini
+
+Store the schedule and its target on the Mini. A local trigger submits an event through the [delivery path](../0002-char-runtime/README.md#work-can-arrive-without-a-window), keyed by schedule ID and intended firing time. Repeated delivery of one occurrence must produce one submission. Keep approvals pending without viewers. Define missed-run policy before promising catch-up after host downtime.
+
+## Operational checks
+
+Exercise the same queries, commands and observations in process, over the socket and through SSH. Compare the resulting state and verify identical permission checks.
+
+- Run the desktop and CLI separately with embedding alone. Verify local application calls work without a server, listener or JSON-RPC encoding. Enable sharing, attach a second client and verify the owner still uses native calls.
+- Close an attached client and verify work continues. Quit the embedded owner and verify the endpoint disappears. Repeat with a headless owner and verify quitting both clients leaves the run active. Attempt a second profile open with sharing disabled and verify the lock prevents a second owner.
+- Open a large diff while a reply streams. Measure bytes crossing the application boundary. Scrolling should fetch visible ranges and bounded prefetch against a stable snapshot. Neither the complete patch nor the entire session history should appear in update notifications.
+
+Then exercise the two-Mac workflow with a persistent server on the Mini.
+
+1. Connect two clients to two profiles with overlapping session IDs. Verify that listing hosts creates no work, routes resolve to the correct checkout and a disconnected host leaves the other usable.
+2. Drop the connection after submission but before acknowledgment. Retry with the original operation ID. Verify one run, progress with zero viewers and matching history on reconnect.
+3. Race two decisions. Replay the losing answer against a new approval and a stale Stop against a new run. Verify neither takes effect. Race draft edits and confirm the losing client retains its text.
+4. Force a revision gap, an unexpected runtime ID and incompatible protocol versions. Verify recovery from the gap and refusal to dispatch to either invalid endpoint.
+5. Schedule a real checkout task on the Mini, quit both clients, return from the laptop and inspect the Mini’s changes. Exercise an approval with no viewers. Repeat one schedule occurrence and verify a single submission.
+6. Restart the service mid-run. Verify the runtime identity survives. Surface interrupted or uncertain work without automatically repeating it.

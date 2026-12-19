@@ -27,7 +27,7 @@ Each step should be usable and testable before adding the next. Create packages 
 | 4. Codex | A Rust harness plugin for the installed Codex App Server using the existing ChatGPT subscription | From the CLI, discover or create a session, inspect tools, approve or decline, interrupt and resume. Make and test a change to Char. Run the [recovery test](#recovery-test). |
 | 5. Desktop chat | One native window, session switching, transcript, text composer, approval and stop controls | Develop Char from its own window. Switch mid-stream, reopen and continue. The CLI still works unchanged. |
 
-Stop here to use Char for real development. [ADR 0001](../0001-extensible-workspaces/README.md) describes the wider extension experience. Its full distribution and customization checks belong to later releases.
+Start using Char for real development at step 5. Make session references and the application client aware of the owning runtime as the clients take shape. The proposed next milestone is to [control a persistent Mac mini session from both Macs](../0003-session-hosts/README.md#first-working-path). [ADR 0001](../0001-extensible-workspaces/README.md) describes the wider extension experience. Its full distribution and customization checks belong to later releases.
 
 ## Package boundaries
 
@@ -35,7 +35,8 @@ Keep applications, reusable Rust crates and first-party plugins together in the 
 
 | Owner | Responsibilities |
 | --- | --- |
-| `apps/cli` and `apps/desktop` | Start the runtime, supply adapters and manage process lifetime. Desktop owns OS windows and platform integration. |
+| `apps/cli` and `apps/desktop` | Embed the local application by default and attach to other runtimes as needed. Desktop owns OS windows and platform integration. The CLI also provides the proposed headless `char serve` entry point. |
+| `crates/host` | Assemble the runtime with storage and harnesses. Drive the same work loop in embedded and headless processes. |
 | `crates/api` | Typed queries, commands, observations, identifiers and capability descriptions shared with clients. |
 | `crates/core` | Session behavior, drafts, approvals, service selection, work delivery and the contracts it needs from storage and harnesses. |
 | `crates/storage-sqlite` | Schema, migrations, transactions, ordered archive records and paged reads. |
@@ -56,7 +57,7 @@ The workspace owns selection, tabs and scroll position. Native editors own focus
 
 ### Process and data movement
 
-Initially run native UI and runtime in one process. Use asynchronous Rust calls, bounded channels and shared immutable data. Keep storage, harness I/O and expensive transformations off the UI thread. External harnesses and independently installed workers cross process boundaries. Keep wire formats at those boundaries. A future remote client can implement the same application operations over a transport.
+Run the desktop or CLI and its embedded runtime in one process by default. Use asynchronous Rust calls, bounded channels and shared immutable data. Keep storage, harness I/O and expensive transformations off the UI thread. [ADR 0003](../0003-session-hosts/README.md#decision) proposes an optional server adapter for other processes to use the same application operations. Keep wire formats at process boundaries, including those for external harnesses and independently installed workers.
 
 The earlier Lantern experiment on an M2 Pro measured a median 26 ms to move 100 MiB through a pipe and 221 ms to encode, transfer and decode it as JSON. Paging a 112 MiB synthetic patch reduced a typical response to about 2 KiB. These measurements used warm data and excluded painting. They motivate the interface, without setting a performance target for Char.
 
@@ -150,8 +151,8 @@ A future background service or remote runtime must be reachable to accept work w
 
 - **Dictation.** Bind dictation to the originating session, recording and insertion point. Commit the transcript into the draft for review. If the insertion point is stale, offer the text for manual insertion. Only a separate submission sends it. [Dictation example](../0001-extensible-workspaces/examples/dictation.md)
 
-- **Automation infrastructure.** Real schedulers, webhook endpoints, MCP listeners, subscription management, background execution and remote hosting. Keep delegation, shared boards, teams and long-lived responsibilities such as maintaining a site in plugins.
-- **Additional experiences.** Prove the boundary with a radically different second UI. Defer mobile, network transport, generalized layouts, rich attachment workflows and specialized viewers until a concrete use calls for them.
+- **Automation infrastructure.** Beyond a schedule on the owning host, defer managed cloud provisioning, webhook endpoints, MCP listeners and subscription management. Keep delegation, shared boards, teams and long-lived responsibilities such as maintaining a site in plugins.
+- **Additional experiences.** Prove the boundary with a radically different second UI. Defer mobile, generalized layouts, rich attachment workflows and specialized viewers until a concrete use calls for them.
 - **Extension distribution.** Dynamic installation, the public plugin SDK, React rendering, external native workspaces, shared GPU surfaces, hot reload, customization agents and managed profiles follow [ADR 0001](../0001-extensible-workspaces/README.md).
 - **ACP and Claude Code.** Add a Rust ACP client for agents that speak ACP directly. Negotiate v1 or [v2 Preview](https://agentclientprotocol.com/protocol/v2/migration) and test [prompt acceptance](https://agentclientprotocol.com/protocol/v2/prompt-lifecycle) and [history replay](https://agentclientprotocol.com/protocol/v2/session-setup). Evaluate Claude Code separately, including whether it can meet the dependency and archive requirements.
 
