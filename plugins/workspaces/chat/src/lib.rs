@@ -1,9 +1,50 @@
 //! Toolkit-independent conversation state and actions for the desktop client.
-use char_api::client::{Client, Request};
-pub use char_api::client::{Driver, Event, Thread};
-use char_api::{Activity, Command, Failure, Input, Item, SessionId};
-use std::{collections::HashMap, path::PathBuf};
+use char_api::{Activity, Change, Command, Failure, Input, Item, Kind, Session, client::*};
+use char_client::routes::{Action, Routes};
+pub use char_client::routes::{Driver, Event};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+};
 
+pub struct Thread {
+    pub id: SessionRef,
+    pub session: Session,
+    pub harness: String,
+    pub available: bool,
+}
+pub struct Host {
+    pub id: RuntimeId,
+    pub name: String,
+    pub workspaces: Vec<Workspace>,
+    pub online: bool,
+    pub error: Option<Failure>,
+    harnesses: HashSet<String>,
+}
+impl Host {
+    /// Keep the shortest path suffix that distinguishes this checkout on this host.
+    pub fn workspace_name(&self, path: &std::path::Path) -> String {
+        char_client::workspace_name(&self.workspaces, path)
+    }
+
+    fn thread(&self, session: Session) -> Thread {
+        let harness = match session.harness.as_str() {
+            "local.scripted#harness" => "Scripted",
+            "local.codex#harness" => "Codex",
+            other => other,
+        }
+        .to_string();
+        Thread {
+            id: SessionRef {
+                runtime: self.id,
+                session: session.id,
+            },
+            available: self.harnesses.contains(&session.harness),
+            session,
+            harness,
+        }
+    }
+}
 pub trait ThreadDisplay {
     fn title(&self) -> String;
     fn busy(&self) -> bool;
@@ -33,107 +74,222 @@ impl ThreadDisplay for Thread {
     }
 }
 
+// Coalesce edits while a save is in flight. An attempted send retains the run
+// the person saw, even if a different run has started by the time the save lands.
+struct Edit {
+    text: String,
+    queued: Option<(Guard, Command)>,
+}
 #[derive(Default)]
 pub struct Chat {
-    tx: Option<Client>,
+    routes: Option<Routes>,
+    pub hosts: Vec<Host>,
     pub threads: Vec<Thread>,
-    pub selected: Option<SessionId>,
+    pub selected: Option<SessionRef>,
     pub items: Vec<Item>,
     pub older: bool,
     pub draft: String,
-    pub unread: std::collections::HashSet<SessionId>,
+    pub unread: HashSet<SessionRef>,
     pub pending: bool,
     pub opening: bool,
-    errors: HashMap<SessionId, Failure>,
+    opening_host: Option<RuntimeId>,
+    errors: HashMap<SessionRef, Failure>,
     pub global: Option<Failure>,
     pub folder: PathBuf,
-    initial_folder: PathBuf,
+    edits: HashMap<SessionRef, Edit>,
+    conflicts: HashMap<SessionRef, String>,
+    draft_version: i64,
 }
-
 impl Chat {
-    pub fn attach(client: Client, folder: PathBuf, first: Event) -> Self {
+    pub fn attach(routes: Routes, catalog: Catalog, first: Option<Snapshot>) -> Self {
+        let local = routes.local;
+        let hosts = routes
+            .names
+            .iter()
+            .map(|(id, name)| Host {
+                id: *id,
+                name: name.clone(),
+                online: false,
+                error: None,
+                workspaces: vec![],
+                harnesses: HashSet::new(),
+            })
+            .collect();
         let mut chat = Self {
-            tx: Some(client),
-            initial_folder: folder.clone(),
-            folder,
+            routes: Some(routes),
+            hosts,
             ..Self::default()
         };
-        chat.apply(first);
+        chat.apply(Event::Connected(catalog));
+        if let Some(s) = first {
+            chat.apply(Event::Open(
+                SessionRef {
+                    runtime: local,
+                    session: s.session.id,
+                },
+                s,
+            ));
+        }
         chat
     }
-
     pub fn current(&self) -> Option<&Thread> {
-        self.threads
+        self.threads.iter().find(|t| Some(t.id) == self.selected)
+    }
+    pub fn host(&self) -> Option<&Host> {
+        self.hosts
             .iter()
-            .find(|t| Some(t.session.id) == self.selected)
+            .find(|h| Some(h.id) == self.selected.map(|id| id.runtime))
+    }
+    pub fn online(&self) -> bool {
+        self.host().is_some_and(|h| h.online)
+    }
+    pub fn embedded(&self) -> bool {
+        self.routes.as_ref().is_some_and(|r| r.embedded)
     }
 
+    pub fn multi(&self) -> bool {
+        self.hosts.len() > 1
+            || !self.embedded()
+            || self.hosts.first().is_some_and(|h| h.workspaces.len() > 1)
+    }
+    pub fn connected(&self) -> bool {
+        self.routes.is_some()
+    }
+    pub fn conflict(&self) -> bool {
+        self.selected
+            .is_some_and(|id| self.conflicts.contains_key(&id))
+    }
     pub fn error(&self) -> Option<&Failure> {
         self.global
             .as_ref()
+            .or_else(|| self.host()?.error.as_ref())
             .or_else(|| self.errors.get(&self.selected?))
     }
-
     pub fn dismiss(&mut self) {
         if self.global.take().is_none()
             && let Some(id) = self.selected
+            && !self.conflict()
         {
             self.errors.remove(&id);
         }
     }
-
+    pub fn reload(&mut self) {
+        if let Some(id) = self.selected {
+            self.conflicts.remove(&id);
+            self.errors.remove(&id);
+            self.open(id.runtime, Action::Select(id));
+        }
+    }
     pub fn can_send(&self) -> bool {
-        !self.opening
+        self.online()
+            && !self.conflict()
+            && !self.opening
             && !self.pending
             && !self.draft.trim().is_empty()
             && self
                 .current()
                 .is_some_and(|t| t.available && t.session.activity != Activity::AwaitingApproval)
     }
-
-    pub fn select(&mut self, id: SessionId) {
-        if !self.opening && !self.pending && self.selected != Some(id) {
-            self.opening = self.post(Request::Select(id));
+    fn post(&mut self, runtime: RuntimeId, action: Action) -> bool {
+        let Some(routes) = &self.routes else {
+            return false;
+        };
+        if let Err(e) = routes.post(runtime, action) {
+            self.global = Some(e);
+            return false;
+        }
+        true
+    }
+    fn open(&mut self, runtime: RuntimeId, action: Action) {
+        if !self.opening
+            && !self.pending
+            && self.hosts.iter().any(|h| h.id == runtime && h.online)
+            && self.post(runtime, action)
+        {
+            self.opening = true;
+            self.opening_host = Some(runtime);
         }
     }
-
+    pub fn retry(&mut self, runtime: RuntimeId) {
+        if let Some(h) = self.hosts.iter().find(|h| h.id == runtime) {
+            self.global = h.error.clone();
+        }
+        self.post(runtime, Action::Retry);
+    }
+    pub fn select(&mut self, id: SessionRef) {
+        if self.selected != Some(id) {
+            self.open(id.runtime, Action::Select(id));
+        }
+    }
     pub fn new_chat(&mut self, folder: PathBuf) {
-        if !self.opening && !self.pending {
-            self.opening = self.post(Request::New(folder));
+        if let Some(r) = &self.routes {
+            self.open(r.local, Action::Folder(folder));
         }
     }
-
+    pub fn create(&mut self, w: WorkspaceRef) {
+        self.open(w.runtime, Action::New(w));
+    }
     pub fn earlier(&mut self) {
-        if self.older
+        if self.online()
+            && self.older
             && let (Some(id), Some(first)) = (self.selected, self.items.first())
         {
             self.older = false;
-            self.post(Request::Earlier(id, first.id));
+            self.post(id.runtime, Action::Earlier(id, first.id));
         }
     }
-
     pub fn edit(&mut self, text: String) {
-        if let Some(id) = self.selected {
-            self.draft = text;
-            self.post(Request::Run(id, Command::SaveDraft(self.draft.clone())));
+        let Some(id) = self.selected else { return };
+        self.draft = text.clone();
+        if let Some(local) = self.conflicts.get_mut(&id) {
+            *local = text;
+            return;
+        }
+        if let Some(edit) = self.edits.get_mut(&id) {
+            if edit.queued.take().is_some() {
+                self.pending = false;
+            }
+            edit.text = text;
+            return;
+        }
+        let guard = Guard {
+            draft: self.draft_version,
+            ..Default::default()
+        };
+        self.edits.insert(
+            id,
+            Edit {
+                text: text.clone(),
+                queued: None,
+            },
+        );
+        if !self.post(id.runtime, Action::Run(id, guard, Command::SaveDraft(text))) {
+            self.preserve(id);
         }
     }
-
     pub fn send(&mut self) {
         if !self.can_send() {
             return;
         }
         let Some(t) = self.current() else { return };
-        let id = t.session.id;
+        let id = t.id;
+        let guard = Guard {
+            draft: self.draft_version,
+            ..t.session.guard
+        };
         let cmd = if t.busy() {
             Command::Steer(self.draft.clone())
         } else {
             Command::Submit(Input::Message(self.draft.clone()))
         };
         self.errors.remove(&id);
-        self.pending = self.post(Request::Run(id, cmd));
+        if let Some(edit) = self.edits.get_mut(&id) {
+            edit.queued = Some((guard, cmd));
+            self.pending = true;
+        } else {
+            self.pending = self.post(id.runtime, Action::Run(id, guard, cmd));
+        }
     }
-
     pub fn stop(&mut self) {
         self.control(Command::Stop)
     }
@@ -141,133 +297,237 @@ impl Chat {
         self.control(Command::Decide(allowed))
     }
     fn control(&mut self, cmd: Command) {
-        if let Some(id) = self.selected
+        if self.online()
             && !self.pending
             && !self.opening
+            && let Some(t) = self.current()
         {
-            self.pending = self.post(Request::Run(id, cmd));
+            self.pending = self.post(t.id.runtime, Action::Run(t.id, t.session.guard, cmd));
         }
     }
-
-    fn post(&mut self, request: Request) -> bool {
-        if self.tx.as_ref().is_some_and(|tx| tx.send(request).is_ok()) {
-            return true;
-        }
-        self.global = Some(Failure::new(
-            "desktop.connection",
-            "The session service is unavailable. Reopen Char.",
-            "request channel closed",
-        ));
-        false
-    }
-
     pub fn disconnect(&mut self) {
-        self.tx.take();
+        self.routes.take();
     }
-
+    fn preserve(&mut self, id: SessionRef) {
+        if let Some(edit) = self.edits.remove(&id) {
+            self.conflicts.insert(id, edit.text);
+            self.errors.entry(id).or_insert_with(|| {
+                Failure::new(
+                    "draft.unsaved",
+                    "Copy your unsaved edits before reloading the host draft.",
+                    "save was interrupted",
+                )
+            });
+        }
+    }
+    fn saved(&mut self, id: SessionRef, version: i64, text: String) {
+        let Some(edit) = self.edits.remove(&id) else {
+            return;
+        };
+        if self.selected == Some(id) {
+            self.draft_version = self.draft_version.max(version);
+        }
+        if edit.text != text {
+            let guard = Guard {
+                draft: version,
+                ..Default::default()
+            };
+            let cmd = Command::SaveDraft(edit.text.clone());
+            self.edits.insert(id, edit);
+            if !self.post(id.runtime, Action::Run(id, guard, cmd)) {
+                self.preserve(id);
+            }
+        } else if let Some((mut guard, cmd)) = edit.queued {
+            guard.draft = version;
+            self.pending = self.post(id.runtime, Action::Run(id, guard, cmd));
+        }
+    }
+    fn upsert(&mut self, runtime: RuntimeId, session: Session) {
+        let Some(host) = self.hosts.iter().find(|h| h.id == runtime) else {
+            return;
+        };
+        let thread = host.thread(session);
+        if let Some(t) = self.threads.iter_mut().find(|t| t.id == thread.id) {
+            if thread.session.revision >= t.session.revision {
+                *t = thread;
+            }
+        } else {
+            self.threads.insert(0, thread);
+        }
+    }
     pub fn apply(&mut self, event: Event) {
-        use char_api::{Change, Kind};
         match event {
-            Event::Open {
-                threads,
-                id,
-                page,
-                draft,
-            } => {
-                self.threads = threads;
+            Event::Connected(c) => {
+                let runtime = c.runtime;
+                if let Some(h) = self.hosts.iter_mut().find(|h| h.id == runtime) {
+                    if h.error.is_some() && self.global == h.error {
+                        self.global = None;
+                    }
+                    h.online = true;
+                    h.error = None;
+                    h.workspaces = c.workspaces;
+                    h.harnesses = c.harnesses.into_keys().collect();
+                    self.threads.retain(|t| t.id.runtime != runtime);
+                    self.threads
+                        .extend(c.sessions.into_iter().map(|s| h.thread(s)));
+                }
+                if let Some(id) = self.selected.filter(|id| id.runtime == runtime) {
+                    self.pending = false;
+                    self.preserve(id);
+                    self.open(runtime, Action::Select(id));
+                }
+            }
+            Event::Offline(runtime, e) => {
+                if let Some(h) = self.hosts.iter_mut().find(|h| h.id == runtime) {
+                    h.online = false;
+                    h.error = Some(e);
+                }
+                if self.opening_host == Some(runtime) {
+                    self.opening = false;
+                    self.opening_host = None;
+                }
+                if self.selected.is_some_and(|id| id.runtime == runtime) {
+                    self.pending = false;
+                }
+                for id in self
+                    .edits
+                    .keys()
+                    .filter(|id| id.runtime == runtime)
+                    .copied()
+                    .collect::<Vec<_>>()
+                {
+                    self.preserve(id);
+                }
+            }
+            Event::Open(id, s) => {
+                self.opening = false;
+                self.opening_host = None;
+                self.pending = false;
                 self.selected = Some(id);
                 self.unread.remove(&id);
-                self.folder = self
-                    .current()
-                    .and_then(|t| t.session.workspace.clone())
-                    .unwrap_or_else(|| self.initial_folder.clone());
-                self.draft = draft;
-                self.items = page.items;
-                self.older = page.older;
-                self.opening = false;
-                self.pending = false;
+                self.folder = s.session.workspace.clone().unwrap_or_default();
+                self.draft_version = s.session.guard.draft;
+                self.draft = self
+                    .conflicts
+                    .get(&id)
+                    .or_else(|| self.edits.get(&id).map(|e| &e.text))
+                    .cloned()
+                    .unwrap_or(s.draft);
+                self.items = s.page.items;
+                self.older = s.page.older;
+                self.upsert(id.runtime, s.session);
             }
+            Event::Saved(id, version, text) => self.saved(id, version, text),
             Event::Older(id, mut page) if Some(id) == self.selected => {
                 page.items.append(&mut self.items);
                 self.items = page.items;
                 self.older = page.older;
             }
             Event::Older(..) => {}
-            Event::Error(id, error) => {
+            Event::Error(runtime, id, error) => {
                 if let Some(id) = id {
                     self.errors.insert(id, error);
+                    self.preserve(id);
+                    if Some(id) == self.selected {
+                        self.pending = false;
+                    }
                 } else {
                     self.global = Some(error);
-                }
-                if id.is_none() || id == self.selected {
-                    self.pending = false;
-                    self.opening = false;
+                    if self.opening_host == Some(runtime) {
+                        self.opening = false;
+                        self.opening_host = None;
+                    }
                 }
             }
-            Event::Updated {
-                session,
-                change,
-                restored,
-            } => {
-                let id = session.id;
-                let visible = Some(id) == self.selected;
-                if let Some(t) = self.threads.iter_mut().find(|t| t.session.id == id) {
-                    t.session = session;
+            Event::Delta(id, revision, text) => {
+                if self.selected == Some(id) {
+                    char_client::append(&mut self.items, &Change::Delta(text));
+                    if let Some(t) = self.threads.iter_mut().find(|t| t.id == id) {
+                        t.session.revision = revision;
+                    }
                 }
+            }
+            Event::Changed(runtime, session, change, draft) => {
+                let id = SessionRef {
+                    runtime,
+                    session: session.id,
+                };
+                let visible = Some(id) == self.selected;
                 if !visible
-                    && matches!(
-                        change,
-                        Change::Finished | Change::Failed(_) | Change::Added(Kind::Approval, _)
-                    )
+                    && self
+                        .threads
+                        .iter()
+                        .any(|t| t.id == id && t.busy() && t.session.activity != session.activity)
                 {
                     self.unread.insert(id);
                 }
-                match change {
-                    Change::Failed(error) => {
-                        if visible {
-                            self.pending = false;
-                            if self.draft.is_empty()
-                                && let Some(text) = restored
-                            {
-                                self.draft = text;
-                            }
-                            self.append(Kind::Status, error.message.to_owned());
-                        }
-                        self.errors.insert(id, error);
+                if visible {
+                    if let Some(text) = draft
+                        && session.guard.draft >= self.draft_version
+                        && !self.edits.contains_key(&id)
+                        && !self.conflict()
+                    {
+                        self.draft = text;
+                        self.draft_version = session.guard.draft;
                     }
-                    Change::Added(kind, text) if visible => {
-                        if matches!(kind, Kind::User | Kind::Steering) && self.draft == text {
-                            self.draft.clear();
-                        }
+                    if let Some(c) = change {
+                        char_client::append(&mut self.items, &c);
                         if matches!(
-                            kind,
-                            Kind::User | Kind::Steering | Kind::Decision | Kind::Status
+                            c,
+                            Change::Failed(_)
+                                | Change::Added(
+                                    Kind::User | Kind::Steering | Kind::Decision | Kind::Status,
+                                    _
+                                )
                         ) {
                             self.pending = false;
                         }
-                        self.append(kind, text);
-                    }
-                    Change::Delta(text) if visible => {
-                        if let Some(last) = self.items.last_mut()
-                            && last.kind == Kind::Assistant
-                        {
-                            last.text.push_str(&text);
-                        } else {
-                            self.append(Kind::Assistant, text);
+                        if let Change::Failed(error) = c {
+                            self.errors.insert(id, error);
                         }
                     }
-                    _ => {}
                 }
+                self.upsert(runtime, session);
             }
         }
     }
+}
 
-    fn append(&mut self, kind: char_api::Kind, text: String) {
-        // Negative IDs are view-local. Paging always uses the first persisted row.
-        self.items.push(Item {
-            id: -(self.items.len() as i64) - 1,
-            kind,
-            text,
-        });
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distinguishes_checkouts_without_the_shared_prefix() {
+        let runtime = Uuid::new_v4();
+        let host = Host {
+            id: runtime,
+            name: "Mini".into(),
+            online: true,
+            error: None,
+            harnesses: HashSet::new(),
+            workspaces: [
+                "/a/very/long/work/src/char",
+                "/a/very/long/personal/src/char",
+                "/a/very/long/personal/other",
+            ]
+            .map(|path| Workspace {
+                path: path.into(),
+                id: WorkspaceRef {
+                    runtime,
+                    workspace: Uuid::new_v4(),
+                },
+            })
+            .into(),
+        };
+        assert_eq!(
+            host.workspace_name(&host.workspaces[0].path),
+            "work/src/char"
+        );
+        assert_eq!(
+            host.workspace_name(&host.workspaces[1].path),
+            "personal/src/char"
+        );
+        assert_eq!(host.workspace_name(&host.workspaces[2].path), "other");
     }
 }

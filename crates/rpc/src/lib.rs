@@ -1,0 +1,351 @@
+//! Char application protocol v1. One JSON-RPC message per line, one outstanding
+//! request per connection. The writer for a slow peer never runs on the owner.
+use char_api::{client::*, *};
+use char_client::{Client, Endpoint, offline, subscription, unexpected};
+use serde::{Deserialize, Serialize};
+use std::{
+    io::{self, BufRead, BufReader, Read, Write},
+    net::Shutdown,
+    os::unix::net::UnixStream,
+    sync::{Arc, Mutex, mpsc},
+    thread,
+    time::Duration,
+};
+
+const VERSION: u16 = 1;
+const MAX: u64 = 8 * 1024 * 1024;
+const TIMEOUT: Duration = Duration::from_secs(20);
+
+#[derive(Serialize, Deserialize)]
+struct Call {
+    jsonrpc: String,
+    id: u64,
+    #[serde(flatten)]
+    method: Method,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "method", content = "params")]
+enum Method {
+    #[serde(rename = "char.hello")]
+    Hello { versions: Vec<u16> },
+    #[serde(rename = "char.request")]
+    Request(Request),
+}
+#[derive(Serialize, Deserialize)]
+struct Frame {
+    jsonrpc: String,
+    #[serde(flatten)]
+    body: Body,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Body {
+    Answer { id: u64, result: Answer },
+    Failed { id: u64, error: Error },
+    Event { method: String, params: Notice },
+}
+#[derive(Serialize, Deserialize)]
+struct Error {
+    code: i32,
+    message: String,
+    data: Failure,
+}
+#[derive(Serialize, Deserialize)]
+enum Answer {
+    Hello {
+        version: u16,
+        runtime: RuntimeId,
+        capabilities: Vec<String>,
+    },
+    Reply(Reply),
+}
+
+fn read<T: serde::de::DeserializeOwned>(reader: &mut impl BufRead) -> Result<T> {
+    let mut line = Vec::new();
+    reader
+        .take(MAX)
+        .read_until(b'\n', &mut line)
+        .map_err(offline)?;
+    if line.last() != Some(&b'\n') {
+        return Err(offline("truncated or oversized frame"));
+    }
+    serde_json::from_slice(&line).map_err(|_| unexpected())
+}
+fn write(writer: &mut impl Write, frame: impl Serialize) -> Result<()> {
+    let mut data = serde_json::to_vec(&frame).map_err(|_| unexpected())?;
+    if data.len() as u64 >= MAX {
+        return Err(Failure::new(
+            "rpc.size",
+            "Request a smaller page or send less text.",
+            "frame exceeds 8 MiB",
+        ));
+    }
+    data.push(b'\n');
+    writer
+        .write_all(&data)
+        .and_then(|_| writer.flush())
+        .map_err(offline)
+}
+fn send(out: &Mutex<UnixStream>, body: Body) -> Result<()> {
+    write(
+        &mut *out.lock().unwrap(),
+        Frame {
+            jsonrpc: "2.0".into(),
+            body,
+        },
+    )
+}
+fn incompatible() -> Failure {
+    Failure::new(
+        "rpc.version",
+        "Update Char on both machines to compatible versions.",
+        "no common application protocol version",
+    )
+}
+pub fn serve(socket: UnixStream, make: impl FnOnce() -> Result<Client>) -> Result<()> {
+    // macOS can inherit O_NONBLOCK from the accept loop. A client may pause
+    // arbitrarily between a successful handshake and the first request.
+    socket.set_nonblocking(false).map_err(offline)?;
+    let out = Arc::new(Mutex::new(socket.try_clone().map_err(offline)?));
+    socket.set_write_timeout(Some(TIMEOUT)).map_err(offline)?;
+    socket.set_read_timeout(Some(TIMEOUT)).map_err(offline)?;
+    let mut reader = BufReader::new(socket);
+    let hello: Call = read(&mut reader)?;
+    let Method::Hello { versions } = hello.method else {
+        return Err(unexpected());
+    };
+    if hello.jsonrpc != "2.0" || !versions.contains(&VERSION) {
+        send(&out, failed(hello.id, incompatible()))?;
+        return Ok(());
+    }
+    reader.get_ref().set_read_timeout(None).map_err(offline)?;
+    let Client {
+        runtime,
+        endpoint,
+        inbox,
+    } = make()?;
+    send(
+        &out,
+        Body::Answer {
+            id: hello.id,
+            result: Answer::Hello {
+                version: VERSION,
+                runtime,
+                capabilities: vec!["catalog".into(), "observe".into(), "commands".into()],
+            },
+        },
+    )?;
+    let events = out.clone();
+    thread::spawn(move || {
+        while let Ok(notice) = inbox.next_change(Duration::from_secs(60)) {
+            if let Some(params) = notice
+                && send(
+                    &events,
+                    Body::Event {
+                        method: "char.changed".into(),
+                        params,
+                    },
+                )
+                .is_err()
+            {
+                break;
+            }
+        }
+        let _ = events.lock().unwrap().shutdown(Shutdown::Both);
+    });
+    loop {
+        let call: Call = read(&mut reader)?;
+        if call.jsonrpc != "2.0" {
+            return Err(unexpected());
+        }
+        let Method::Request(request) = call.method else {
+            return Err(unexpected());
+        };
+        let body = match endpoint.call(request) {
+            Ok(reply) => Body::Answer {
+                id: call.id,
+                result: Answer::Reply(reply),
+            },
+            Err(e) => failed(call.id, e),
+        };
+        send(&out, body)?;
+    }
+}
+fn failed(id: u64, data: Failure) -> Body {
+    Body::Failed {
+        id,
+        error: Error {
+            code: -32000,
+            message: data.message.clone(),
+            data,
+        },
+    }
+}
+
+struct Remote<W> {
+    writer: Mutex<W>,
+    answers: mpsc::Receiver<(u64, Result<Answer>)>,
+    next: std::cell::Cell<u64>,
+}
+impl<W: Write> Remote<W> {
+    fn exchange(&self, method: Method) -> Result<Answer> {
+        let id = self.next.get();
+        self.next.set(id + 1);
+        write(
+            &mut *self.writer.lock().unwrap(),
+            Call {
+                jsonrpc: "2.0".into(),
+                id,
+                method,
+            },
+        )?;
+        let (reply, result) = self.answers.recv_timeout(TIMEOUT).map_err(offline)?;
+        if reply != id {
+            return Err(offline("response out of order"));
+        }
+        result
+    }
+}
+impl<W: Write + Send> Endpoint for Remote<W> {
+    fn call(&self, request: Request) -> Result<Reply> {
+        match self.exchange(Method::Request(request))? {
+            Answer::Reply(reply) => Ok(reply),
+            _ => Err(unexpected()),
+        }
+    }
+}
+pub fn connect(
+    input: impl Read + Send + 'static,
+    output: impl Write + Send + 'static,
+    expected: Option<RuntimeId>,
+) -> Result<Client> {
+    let (updates, inbox) = subscription();
+    let (tx, answers) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        let mut reader = BufReader::new(input);
+        while let Ok(frame) = read::<Frame>(&mut reader) {
+            if frame.jsonrpc != "2.0" {
+                break;
+            }
+            let response = match frame.body {
+                Body::Answer { id, result } => (id, Ok(result)),
+                Body::Failed { id, error } => (id, Err(error.data)),
+                Body::Event { method, params } if method == "char.changed" => {
+                    updates.push(params);
+                    continue;
+                }
+                _ => break,
+            };
+            if tx.try_send(response).is_err() {
+                break;
+            }
+        }
+    });
+    let remote = Remote {
+        writer: Mutex::new(output),
+        answers,
+        next: std::cell::Cell::new(1),
+    };
+    let Answer::Hello {
+        runtime,
+        version,
+        capabilities,
+    } = remote.exchange(Method::Hello {
+        versions: vec![VERSION],
+    })?
+    else {
+        return Err(unexpected());
+    };
+    if version != VERSION
+        || !["catalog", "observe", "commands"]
+            .iter()
+            .all(|c| capabilities.iter().any(|s| s == c))
+    {
+        return Err(incompatible());
+    }
+    if expected.is_some_and(|id| id != runtime) {
+        return Err(Failure::new(
+            "rpc.identity",
+            "This host is serving a different profile. Check the connection before adding it again.",
+            "runtime ID differs from saved identity",
+        ));
+    }
+    Ok(Client {
+        runtime,
+        endpoint: Box::new(remote),
+        inbox,
+    })
+}
+
+// A cloned read handle must not keep the server connection alive after client drop.
+struct Socket(UnixStream);
+impl Write for Socket {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+impl Drop for Socket {
+    fn drop(&mut self) {
+        let _ = self.0.shutdown(Shutdown::Both);
+    }
+}
+pub fn local(stream: UnixStream, id: RuntimeId) -> Result<Client> {
+    stream.set_write_timeout(Some(TIMEOUT)).map_err(offline)?;
+    connect(
+        stream.try_clone().map_err(offline)?,
+        Socket(stream),
+        Some(id),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn unsupported_version_cannot_open_a_subscription() {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let task = thread::spawn(move || serve(server, || panic!("incompatible client attached")));
+        write(
+            &mut client,
+            Call {
+                jsonrpc: "2.0".into(),
+                id: 11,
+                method: Method::Hello {
+                    versions: vec![65535],
+                },
+            },
+        )
+        .unwrap();
+        let frame: Frame = read(&mut BufReader::new(client)).unwrap();
+        let Body::Failed { id, error } = frame.body else {
+            panic!("expected error")
+        };
+        assert_eq!(id, 11);
+        assert_eq!(error.data.site, "rpc.version");
+        task.join().unwrap().unwrap();
+    }
+    #[test]
+    fn streaming_notification_is_independent_of_history_size() {
+        let mut bytes = vec![];
+        write(
+            &mut bytes,
+            Frame {
+                jsonrpc: "2.0".into(),
+                body: Body::Event {
+                    method: "char.changed".into(),
+                    params: Notice::Delta {
+                        session: 3,
+                        revision: 4001,
+                        text: "hello".into(),
+                    },
+                },
+            },
+        )
+        .unwrap();
+        assert!(bytes.len() < 140);
+        assert_eq!(bytes.iter().filter(|b| **b == b'\n').count(), 1);
+    }
+}

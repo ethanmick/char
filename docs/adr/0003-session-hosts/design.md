@@ -66,3 +66,43 @@ Then exercise the two-Mac workflow with a persistent server on the Mini.
 4. Force a revision gap, an unexpected runtime ID and incompatible protocol versions. Verify recovery from the gap and refusal to dispatch to either invalid endpoint.
 5. Schedule a real checkout task on the Mini, quit both clients, return from the laptop and inspect the Mini’s changes. Exercise an approval with no viewers. Repeat one schedule occurrence and verify a single submission.
 6. Restart the service mid-run. Verify the runtime identity survives. Surface interrupted or uncertain work without automatically repeating it.
+
+## Implemented client surface
+
+Milestones 1–4 provide an embedded owner, opt-in sharing, a foreground server
+and the SSH connector. [Setup instructions](../../../README.md#run-sessions-on-another-machine)
+cover both Macs and Linux. Scheduling and OS service management remain deferred.
+
+- [Application types](../../../crates/api/src/client.rs) define the operations.
+  A catalog contains runtime identity, registered workspaces, harness capabilities
+  and session summaries. The session number is scoped to that catalog's runtime.
+  Use a full session or workspace reference when routing between hosts.
+- [Client](../../../crates/client/src/lib.rs) works with a native endpoint or an
+  RPC endpoint. Opening a session atomically selects its stream and returns the
+  snapshot. Each connection observes one detailed timeline plus status changes
+  for the rest. Take another snapshot after a gap. The first page has at most
+  50 items and older pages use the earliest persisted item ID as a cursor.
+- [Routes](../../../crates/client/src/routes.rs) runs connections independently
+  for workspace plugins. [Chat](../../../plugins/workspaces/chat/src/lib.rs)
+  keeps selection, unsaved edits and the host list outside the renderer.
+  The [CLI](../../../apps/cli/src/main.rs) targets one runtime per invocation.
+- [Host](../../../crates/host/src/worker.rs) serializes commands on one writer.
+  Only the embedded owner can register arbitrary local paths. Attached clients
+  can select only shared workspaces. Commands carry the observed run, approval
+  and draft versions. Run and approval IDs are the session revisions where they
+  began. Reuse the original operation ID and arguments after a lost creation
+  or submission response. Receipt acceptance and harness completion are separate.
+  Neither reconnect nor restart automatically resends work.
+- [Protocol v1](../../../crates/rpc/src/lib.rs) uses newline-delimited JSON-RPC
+  2.0 with a limit of 8 MiB per frame. Negotiate version and capabilities using
+  `char.hello`, check the runtime ID, issue `char.request` calls, and consume
+  `char.changed` notifications. There is one outstanding call per connection.
+  [OpenSSH](../../../plugins/connectors/ssh/src/lib.rs) runs a byte bridge to
+  the existing private socket. No TCP listener is needed for Char.
+  Bulk artifact transfer and large diff viewers remain separate future work.
+
+[Host tests](../../../apps/cli/tests/hosts.rs) exercise cross-client controls,
+lost acknowledgments, profile restrictions and an actual server subprocess.
+[Chat tests](../../../apps/desktop/tests/chat.rs) cover overlapping IDs, connection
+loss, recovery and selection. The [protocol tests](../../../crates/rpc/src/lib.rs)
+check incompatible clients and incremental text delivery.

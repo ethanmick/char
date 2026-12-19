@@ -9,4 +9,5 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+char-client.workspace = true
 char-api.workspace = true

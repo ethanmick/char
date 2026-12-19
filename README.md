@@ -15,6 +15,7 @@ Run `make help` in the repository root to list commands.
 | --- | --- |
 | `make desktop` | Build and launch the desktop app |
 | `make cli` | Build and launch the terminal app |
+| `make remote` | Run the foreground application server for the current profile |
 | `make build` | Build the workspace without launching either app |
 | `make test` | Run all offline tests, including the headless UI tests |
 | `make test-ui` | Run only the headless desktop tests |
@@ -29,7 +30,7 @@ The first build fetches a pinned Rune revision.
 - Type immediately. Return sends, Shift+Return adds a line, and a follow-up during a reply steers it. Use Stop or Esc to interrupt.
 - ⌘N starts a chat in the current folder. ⌘O or the folder control starts a chat in a different folder. Set `CHAR_WORKSPACE` to choose the launch folder explicitly.
 - ⌘B toggles the sidebar and ⌘F searches chat titles. Switching chats keeps other work running. Review pending approvals above the composer.
-- Quit the CLI before opening its profile in the desktop app. If the profile is busy, close the other client and click Retry.
+- When another app owns the profile, enable sharing there or close it and click Retry.
 
 The [desktop entry point](apps/desktop/src/main.rs) connects the [local host](crates/host/src/worker.rs)
 to the [chat workspace](plugins/workspaces/chat/src/lib.rs) through [typed requests and events](crates/api/src/client.rs).
@@ -57,9 +58,83 @@ and leaves authentication to Codex. There is no API-key fallback.
 - Use `/history` for older messages, Page Up and Page Down to scroll, Esc to
   return, and `/help` for commands. Ctrl+D quits.
 
-Switching sessions leaves other work running. Exiting Char interrupts
+Switching sessions leaves other work running. Exiting the owning process interrupts
 unfinished work. After a restart, check the result before retrying. Char
 never automatically resubmits an interrupted request.
+
+## Run sessions on another machine
+
+Local desktop and CLI sessions run in process by default. Sharing is opt-in.
+Each profile has a single owner. Its sessions, files, Codex installation and
+sign-in stay on that machine. Connect as the same OS user who runs Char there.
+
+### Share a Mac desktop
+
+Install Char.app on the Mini. In its profile, merge these settings into
+`~/.char/config.json`, using absolute paths to existing checkouts on the Mini.
+
+```json
+{
+  "share": true,
+  "workspaces": ["/Users/admin/code/char", "/Users/admin/code/infra"]
+}
+```
+
+Start or reopen Char.app. Leave it running while using the Mini remotely.
+The app includes the SSH bridge, so this machine only needs the desktop bundle
+and the chosen harness. Set `share` to false and reopen the app to stop sharing.
+
+### Share a terminal or Linux server
+
+Build the CLI with `cargo build --locked --release -p char` and put the resulting
+`target/release/char` on the execution host. From the desired checkout, run
+`char serve` in the foreground. Alternatively, `char --share` runs an interactive
+CLI with sharing enabled. If no workspaces are configured, sharing uses the
+launch folder. Only sessions bound to shared folders are available over the
+socket. The embedded owner can still open its other local folders.
+
+A CLI or desktop launched against an already served profile attaches to it.
+Use `char --attach` to require a running local server. Closing attached clients
+leaves work running. Quitting the owner or stopping `char serve` interrupts work.
+After a restart, check interrupted actions before trying them again. This
+release does not install an OS service or schedule work.
+
+### Connect from the laptop or Mini
+
+Verify SSH access and the host key for each destination first. The OpenSSH
+connector uses noninteractive authentication and strict host verification.
+Use your SSH alias or tailnet hostname. Run these examples on each controlling
+machine, substituting its reachable destinations and remote executable paths.
+
+```sh
+char hosts add Mini admin@mini --bin /Applications/Char.app/Contents/MacOS/Char
+char hosts add Linux ops@server --bin /usr/local/bin/char
+char hosts
+char workspaces --host Mini
+char --host Mini --workspace char
+char --host Linux --session 1
+```
+
+Use `--profile /absolute/remote/profile` on `hosts add` for a nondefault remote
+profile. `--home DIR` always selects the profile on the machine running the command.
+Each entry pins the destination's runtime ID in the client's `hosts.json`. To
+change an entry, check the new target, run `char hosts remove Mini` and add it
+again. The same OS account has interactive control, including approvals.
+Never copy a profile to create a second independent host with the same ID.
+
+Reopen the desktop after editing the host list. **New chat** shows registered
+folders grouped by host. Choose a folder or select an existing conversation.
+The composer shows where commands run. In the CLI, `/list` and `/switch` apply
+to the selected host. Specify a workspace by its ID, full path or unique
+folder name when more than one is available.
+
+If SSH drops, the desktop marks that host offline and keeps its last visible
+state in memory. Retry after restoring connectivity. The CLI can be reopened
+with the same host and session. No work runs locally as a fallback. A pending
+approval waits on the owning runtime even with no clients attached.
+
+See [ADR 0003](docs/adr/0003-session-hosts/README.md) and the
+[application contract](docs/adr/0003-session-hosts/design.md#implemented-client-surface).
 
 ## Storage
 
@@ -104,7 +179,7 @@ original harness binding.
 
 For piped input, use `/wait` to let the current work finish or reach an
 approval before sending more lines. End of input waits for replies and
-reports unresolved approvals. `/quit` exits immediately.
+reports unresolved approvals for embedded runs. `/quit` exits immediately.
 
 ## Checks
 

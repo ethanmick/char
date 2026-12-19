@@ -1,22 +1,23 @@
 //! Values shared by the runtime, clients and plugins. No wire or storage format.
 pub mod client;
+use serde::{Deserialize, Serialize};
 use std::fmt;
 
 pub type SessionId = i64;
 pub type Result<T> = std::result::Result<T, Failure>;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Failure {
-    pub message: &'static str,
-    pub site: &'static str,
+    pub message: String,
+    pub site: String,
     pub condition: String,
 }
 
 impl Failure {
     pub fn new(site: &'static str, message: &'static str, condition: impl ToString) -> Self {
         Self {
-            site,
-            message,
+            site: site.into(),
+            message: message.into(),
             condition: condition.to_string(),
         }
     }
@@ -24,13 +25,13 @@ impl Failure {
 
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.message)
+        f.write_str(&self.message)
     }
 }
 
 impl std::error::Error for Failure {}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Activity {
     Idle,
     Running,
@@ -38,7 +39,7 @@ pub enum Activity {
     Interrupted,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Session {
     pub id: SessionId,
     pub title: String,
@@ -47,9 +48,10 @@ pub struct Session {
     pub harness: String,
     pub activity: Activity,
     pub revision: i64,
+    pub guard: client::Guard,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     User,
     Assistant,
@@ -61,14 +63,14 @@ pub enum Kind {
     Status,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     pub id: i64,
     pub kind: Kind,
     pub text: String,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy)]
 pub struct Capabilities {
     pub streaming: bool,
     pub steering: bool,
@@ -77,7 +79,7 @@ pub struct Capabilities {
     pub resume: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum Input {
     Message(String),
     Event {
@@ -95,7 +97,7 @@ impl Input {
     }
 }
 
-#[derive(Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum Command {
     SaveDraft(String),
     Submit(Input),
@@ -104,7 +106,7 @@ pub enum Command {
     Stop,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub enum Change {
     DraftSaved,
     Duplicate,
@@ -116,7 +118,7 @@ pub enum Change {
 }
 
 /// Changes are scoped to one session. A missed revision calls for a fresh snapshot.
-#[derive(Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Update {
     pub session: SessionId,
     pub revision: i64,

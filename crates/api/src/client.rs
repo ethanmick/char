@@ -1,40 +1,99 @@
-//! In-process application boundary. Renderers observe results on their own UI thread.
-use super::{Change, Command, Failure, Item, Session, SessionId};
-use std::{path::PathBuf, sync::mpsc::Sender};
+//! The application boundary. Each connection observes summaries and at most one full timeline.
+use super::*;
+use std::path::PathBuf;
+pub use uuid::Uuid;
+pub type RuntimeId = Uuid;
+pub type OperationId = Uuid;
 
-pub type Client = Sender<Request>;
-pub type Driver = Box<dyn FnOnce(Box<dyn Fn(Event) + Send>) + Send>;
-
-pub struct Thread {
-    pub session: Session,
-    pub harness: &'static str,
-    pub available: bool,
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SessionRef {
+    pub runtime: RuntimeId,
+    pub session: SessionId,
+}
+impl fmt::Display for SessionRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}-{}", self.runtime, self.session)
+    }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct WorkspaceRef {
+    pub runtime: RuntimeId,
+    pub workspace: Uuid,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Workspace {
+    pub id: WorkspaceRef,
+    pub path: PathBuf,
+}
+
+// Run and request IDs are the session revisions that introduced them, never reused.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Guard {
+    pub run: Option<i64>,
+    pub approval: Option<i64>,
+    pub draft: i64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Catalog {
+    pub runtime: RuntimeId,
+    pub default_harness: String,
+    pub harnesses: std::collections::BTreeMap<String, Capabilities>,
+    pub workspaces: Vec<Workspace>,
+    pub sessions: Vec<Session>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Page {
     pub items: Vec<Item>,
     pub older: bool,
 }
-
-pub enum Event {
-    Open {
-        threads: Vec<Thread>,
-        id: SessionId,
-        page: Page,
-        draft: String,
-    },
-    Older(SessionId, Page),
-    Updated {
-        session: Session,
-        change: Change,
-        restored: Option<String>,
-    },
-    Error(Option<SessionId>, Failure),
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub session: Session,
+    pub page: Page,
+    pub draft: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Request {
-    New(PathBuf),
-    Select(SessionId),
-    Earlier(SessionId, i64),
-    Run(SessionId, Command),
+    Catalog,
+    Open(SessionRef),
+    History(SessionRef, Option<i64>, usize),
+    Create {
+        operation: OperationId,
+        workspace: WorkspaceRef,
+        harness: String,
+        title: String,
+    },
+    Command {
+        operation: OperationId,
+        target: SessionRef,
+        expected: Guard,
+        command: Command,
+    },
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum Reply {
+    Catalog(Catalog),
+    Open(Snapshot),
+    History(Page),
+    Created(SessionRef),
+    Accepted(Update),
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum Notice {
+    // Avoid resending metadata, paths or the original prompt for every token.
+    Delta {
+        session: SessionId,
+        revision: i64,
+        text: String,
+    },
+    Changed {
+        session: Box<Session>,
+        change: Option<Change>,
+        draft: Option<String>,
+    },
+    Gap,
 }

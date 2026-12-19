@@ -1,6 +1,7 @@
 //! One runtime per profile. Readers page through stable item IDs.
+use char_api::client::{Guard, Uuid};
 use char_api::{Activity, Failure, Input, Item, Kind, Result, Session, SessionId};
-use char_core::{Archive, Storage, Write};
+use char_core::{Archive, Receipt, Storage, Write};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::{fs::File, path::Path};
 
@@ -44,6 +45,11 @@ fn session(row: &Row<'_>) -> rusqlite::Result<Session> {
         revision: row.get(4)?,
         workspace: row.get::<_, Option<String>>(5)?.map(Into::into),
         preview: row.get(6)?,
+        guard: Guard {
+            draft: row.get(7)?,
+            run: row.get(8)?,
+            approval: row.get(9)?,
+        },
     })
 }
 
@@ -101,7 +107,7 @@ impl Sqlite {
             0 => tx
                 .execute_batch(include_str!("../migrations/001.sql"))
                 .map_err(database("sqlite.migrate.001"))?,
-            1 | 2 => {}
+            1..=3 => {}
             _ => {
                 return Err(Failure::new(
                     "sqlite.version",
@@ -114,17 +120,79 @@ impl Sqlite {
             tx.execute_batch(include_str!("../migrations/002.sql"))
                 .map_err(database("sqlite.migrate.002"))?;
         }
+        if version < 3 {
+            tx.execute_batch(include_str!("../migrations/003.sql"))
+                .map_err(database("sqlite.migrate.003"))?;
+        }
         tx.execute_batch("
             INSERT INTO items(session,kind,body)
             SELECT id,'status','Interrupted before completion. Check the result before retrying.'
             FROM sessions WHERE activity IN ('running','approval');
-            UPDATE sessions SET activity='interrupted',revision=revision+1 WHERE activity IN ('running','approval');
+            UPDATE sessions SET activity='interrupted',revision=revision+1,run_id=NULL,approval_id=NULL WHERE activity IN ('running','approval');
             UPDATE deliveries SET status='uncertain' WHERE status='pending';
         ").map_err(database("sqlite.recover"))?;
         tx.commit().map_err(database("sqlite.initialize"))?;
         Ok(Self { db, _lock: lock })
     }
 
+    pub fn runtime_id(&self) -> Result<Uuid> {
+        self.db
+            .query_row("SELECT id FROM identity", [], |r| r.get::<_, String>(0))
+            .map_err(database("sqlite.identity"))?
+            .parse()
+            .map_err(|e| {
+                Failure::new(
+                    "profile.identity",
+                    "Restore the original profile identity.",
+                    e,
+                )
+            })
+    }
+    pub fn register(&self, path: &Path) -> Result<Uuid> {
+        let path = path.to_str().ok_or_else(|| {
+            Failure::new(
+                "profile.workspace",
+                "Choose a folder with a readable name.",
+                "non-UTF8 path",
+            )
+        })?;
+        self.db
+            .execute(
+                "INSERT OR IGNORE INTO workspaces VALUES(?1,lower(hex(randomblob(16))))",
+                [path],
+            )
+            .map_err(database("sqlite.register"))?;
+        self.db
+            .query_row("SELECT id FROM workspaces WHERE path=?1", [path], |r| {
+                r.get::<_, String>(0)
+            })
+            .map_err(database("sqlite.workspace"))?
+            .parse()
+            .map_err(|e| {
+                Failure::new(
+                    "profile.workspace.id",
+                    "Check the workspace registration.",
+                    e,
+                )
+            })
+    }
+    fn record(
+        tx: &Connection,
+        receipt: &Receipt,
+        id: SessionId,
+        revision: i64,
+    ) -> rusqlite::Result<()> {
+        tx.execute(
+            "INSERT INTO receipts VALUES(?1,?2,?3,?4)",
+            params![
+                receipt.operation.to_string(),
+                receipt.fingerprint,
+                id,
+                revision
+            ],
+        )?;
+        Ok(())
+    }
     pub fn bind_workspace(&mut self, id: SessionId, folder: &Path) -> Result<()> {
         let path = folder.to_str().ok_or_else(|| {
             Failure::new(
@@ -163,15 +231,19 @@ impl Sqlite {
         match write {
             Write::Draft(text) => {
                 tx.execute(
-                    "UPDATE sessions SET draft=?2 WHERE id=?1",
+                    "UPDATE sessions SET draft=?2,draft_version=draft_version+1 WHERE id=?1",
                     params![id, text],
                 )?;
             }
-            Write::Begin(input) => {
+            Write::Begin(input, receipt) => {
+                if let Some(r) = receipt {
+                    Self::record(&tx, r, id, revision)?;
+                }
+                tx.execute("UPDATE sessions SET run_id=revision WHERE id=?1", [id])?;
                 let (source, key) = match input {
                     Input::Message(text) => {
                         add("user", text)?;
-                        tx.execute("UPDATE sessions SET draft='' WHERE id=?1", [id])?;
+                        tx.execute("UPDATE sessions SET draft='',draft_version=draft_version+1 WHERE id=?1", [id])?;
                         (None, None)
                     }
                     Input::Event { source, key, text } => {
@@ -189,6 +261,18 @@ impl Sqlite {
                     Kind::Tool => "tool",
                     _ => return Err(rusqlite::Error::InvalidQuery),
                 };
+                match kind {
+                    Kind::Approval => {
+                        tx.execute("UPDATE sessions SET approval_id=revision WHERE id=?1", [id])?;
+                    }
+                    Kind::Decision => {
+                        tx.execute("UPDATE sessions SET approval_id=NULL WHERE id=?1", [id])?;
+                    }
+                    Kind::Steering => {
+                        tx.execute("UPDATE sessions SET draft='',draft_version=draft_version+1 WHERE id=?1 AND draft=?2",params![id,text])?;
+                    }
+                    _ => {}
+                }
                 add(name, text)?;
             }
             Write::Delta(text) => {
@@ -203,6 +287,10 @@ impl Sqlite {
             }
             Write::Checkpoint(_) => {}
             Write::Finish(_) | Write::Stop | Write::Failed { .. } => {
+                tx.execute(
+                    "UPDATE sessions SET run_id=NULL,approval_id=NULL WHERE id=?1",
+                    [id],
+                )?;
                 let status = match write {
                     Write::Stop => {
                         add("status", "Stopped")?;
@@ -214,7 +302,7 @@ impl Sqlite {
                     } => {
                         if restore_input {
                             tx.execute(
-                                "UPDATE sessions SET draft=COALESCE((
+                                "UPDATE sessions SET draft_version=draft_version+1,draft=COALESCE((
                                     SELECT body FROM items JOIN deliveries ON items.id=deliveries.item
                                     WHERE session=?1 AND status='pending' AND kind='user'
                                 ),'') WHERE id=?1 AND draft=''",[id])?;
@@ -243,7 +331,33 @@ impl Sqlite {
 }
 
 impl Storage for Sqlite {
-    fn create_in(&mut self, harness: &str, title: &str, folder: Option<&Path>) -> Result<Session> {
+    fn lookup(&self, receipt: &Receipt) -> Result<Option<(SessionId, i64)>> {
+        let row = self
+            .db
+            .query_row(
+                "SELECT fingerprint,session,revision FROM receipts WHERE operation=?1",
+                [receipt.operation.to_string()],
+                |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(database("sqlite.receipt"))?;
+        match row {
+            None => Ok(None),
+            Some((hash, id, rev)) if hash == receipt.fingerprint => Ok(Some((id, rev))),
+            _ => Err(Failure::new(
+                "operation.conflict",
+                "This operation ID was already used. Review the original action.",
+                "different intent for operation ID",
+            )),
+        }
+    }
+    fn create_once(
+        &mut self,
+        harness: &str,
+        title: &str,
+        folder: Option<&Path>,
+        receipt: Option<&Receipt>,
+    ) -> Result<Session> {
         let path = folder
             .map(|p| {
                 p.to_str().ok_or_else(|| {
@@ -255,20 +369,25 @@ impl Storage for Sqlite {
                 })
             })
             .transpose()?;
-        self.db
-            .query_row(
+        let tx = self.db.transaction().map_err(database("sqlite.begin"))?;
+        let s=tx.query_row(
                 "INSERT INTO sessions(harness,title,workspace) VALUES (?1,?2,?3)
-            RETURNING id,harness,title,activity,revision,workspace, NULL",
+            RETURNING id,harness,title,activity,revision,workspace, NULL,draft_version,run_id,approval_id",
                 params![harness, title, path],
                 session,
             )
-            .map_err(database("sqlite.create"))
+            .map_err(database("sqlite.create"))?;
+        if let Some(r) = receipt {
+            Self::record(&tx, r, s.id, s.revision).map_err(database("sqlite.record"))?;
+        }
+        tx.commit().map_err(database("sqlite.commit"))?;
+        Ok(s)
     }
     fn sessions(&self) -> Result<Vec<Session>> {
         let mut stmt = self
             .db
             .prepare("SELECT id,harness,title,activity,revision,workspace,
-            COALESCE((SELECT substr(body,1,100) FROM items WHERE session=sessions.id AND kind IN ('user','event') ORDER BY id LIMIT 1), CASE WHEN draft!='' THEN 'Draft · ' || substr(draft,1,64) END)
+            COALESCE((SELECT substr(body,1,100) FROM items WHERE session=sessions.id AND kind IN ('user','event') ORDER BY id LIMIT 1), CASE WHEN draft!='' THEN 'Draft · ' || substr(draft,1,64) END),draft_version,run_id,approval_id
             FROM sessions ORDER BY id DESC")
             .map_err(database("sqlite.list"))?;
         stmt.query_map([], session)
@@ -280,7 +399,7 @@ impl Storage for Sqlite {
         self.db
             .query_row(
                 "SELECT id,harness,title,activity,revision,workspace,
-            COALESCE((SELECT substr(body,1,100) FROM items WHERE session=sessions.id AND kind IN ('user','event') ORDER BY id LIMIT 1), CASE WHEN draft!='' THEN 'Draft · ' || substr(draft,1,64) END)
+            COALESCE((SELECT substr(body,1,100) FROM items WHERE session=sessions.id AND kind IN ('user','event') ORDER BY id LIMIT 1), CASE WHEN draft!='' THEN 'Draft · ' || substr(draft,1,64) END),draft_version,run_id,approval_id
             FROM sessions WHERE id=?1",
                 [id],
                 session,
@@ -371,7 +490,7 @@ mod tests {
         let mut db = Sqlite::open(&dir.path().join("test.sqlite3"))?;
         let id = db.create_in("harness", "session", None)?.id;
         let input = Input::Message("do something".into());
-        let rev = db.write(id, Activity::Running, Write::Begin(&input))?;
+        let rev = db.write(id, Activity::Running, Write::Begin(&input, None))?;
         db.db
             .execute_batch(
                 "CREATE TRIGGER fail BEFORE INSERT ON archives

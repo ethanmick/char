@@ -18,6 +18,7 @@ struct Window {
     narrow: Cell<bool>,
     hidden: bool,
     drawer: bool,
+    choosing: bool,
     details: bool,
     copied: Option<i64>,
     worker: Option<thread::JoinHandle<()>>,
@@ -55,12 +56,13 @@ impl Window {
 
     fn receive(&mut self, event: Event, tx: &mut Tx) {
         let opened = matches!(event, Event::Open { .. });
-        let sent = matches!(&event,Event::Updated{session,change:Change::Added(Kind::User|Kind::Steering,_),..} if Some(session.id)==self.chat.selected);
+        let sent = matches!(&event,Event::Changed(runtime,session,Some(Change::Added(Kind::User|Kind::Steering,_)),_) if self.chat.selected.is_some_and(|id|id.runtime==*runtime&&id.session==session.id));
         self.chat.apply(event);
         if opened || self.input.text.as_str() != self.chat.draft {
             self.input = TextEdit::new(self.chat.draft.clone());
         }
         if opened {
+            self.choosing = false;
             self.drawer = false;
             self.details = false;
             self.copied = None;
@@ -74,11 +76,29 @@ impl Window {
     }
 
     fn new_chat(&mut self, tx: &mut Tx) {
+        if self.chat.multi() {
+            self.choosing = !self.choosing;
+            self.drawer = self.narrow.get();
+            self.hidden = false;
+            self.search = TextEdit::new("");
+            tx.instant();
+            return;
+        }
         self.chat.new_chat(self.chat.folder.clone());
         tx.focus("input", false);
     }
 
     fn folder(&mut self, tx: &mut Tx) {
+        if self.chat.multi() {
+            if !self.choosing {
+                self.new_chat(tx);
+            }
+        } else {
+            self.local_folder(tx);
+        }
+    }
+
+    fn local_folder(&mut self, tx: &mut Tx) {
         tx.open_folder(
             FileDialogOptions {
                 title: "New chat in folder".into(),
@@ -108,6 +128,7 @@ impl Window {
     }
 
     fn toggle(&mut self, tx: &mut Tx) {
+        self.choosing = false;
         if self.narrow.get() {
             self.drawer = !self.drawer
         } else {
@@ -117,8 +138,7 @@ impl Window {
     }
 
     fn key(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
-        if self.chat.current().is_none() && !matches!(e.key, Key::Command('q' | 'w') | Key::Escape)
-        {
+        if !self.chat.connected() && !matches!(e.key, Key::Command('q' | 'w') | Key::Escape) {
             return false;
         }
         match e.key {
@@ -126,12 +146,14 @@ impl Window {
             Key::Command('o') => self.folder(tx),
             Key::Command('b') => self.toggle(tx),
             Key::Command('f') => {
+                self.choosing = false;
                 self.hidden = false;
                 self.drawer = self.narrow.get();
                 tx.focus("search", false);
             }
             Key::Command('q') | Key::Command('w') => tx.quit(),
             Key::Escape if self.details => self.details = false,
+            Key::Escape if self.choosing => self.choosing = false,
             Key::Escape if self.drawer => self.drawer = false,
             Key::Escape if !self.search.text.is_empty() => {
                 self.search = TextEdit::new("");

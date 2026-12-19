@@ -9,6 +9,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+char-client.workspace = true
+char-rpc.workspace = true
+char-ssh.workspace = true
 char-api.workspace = true
 char-core.workspace = true
 char-storage-sqlite.workspace = true

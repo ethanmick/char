@@ -128,58 +128,145 @@ fn sidebar(w: &Window, t: &Theme, width: f32) -> El {
         .gap(3.);
     let query = w.search.text.trim().to_lowercase();
     let mut count = 0;
-    for chat in &w.chat.threads {
-        let id = chat.session.id;
-        let mut title = chat.title();
-        if title == "New chat" && chat.session.preview.is_none() {
-            if w.chat.selected == Some(id) && !w.chat.draft.is_empty() {
-                title = "Draft".into()
-            } else if !chat.busy() {
-                continue;
+    for (index, host) in w.chat.hosts.iter().enumerate() {
+        let runtime = host.id;
+        if w.chat.multi() {
+            let mut group = row()
+                .key(format!("host-{runtime}"))
+                .px(10.)
+                .h(32.)
+                .center_y()
+                .gap(6.)
+                .child(
+                    label(&host.name, 12., 560., t.muted)
+                        .grow(1.)
+                        .min_w(0.)
+                        .truncate(),
+                );
+            if !host.online {
+                group = if host.error.is_some() {
+                    group.child(
+                        t.button(
+                            format!("retry-{index}"),
+                            format!("Reconnect to {}", host.name),
+                        )
+                        .help("Offline · Retry connection")
+                        .child(label("Offline · Retry", 12., 520., t.accent))
+                        .on_press(move |w: &mut Window| w.chat.retry(runtime)),
+                    )
+                } else {
+                    group.child(label("Connecting…", 12., 440., t.muted))
+                };
             }
+            list = list.child(group);
         }
-        if !title.to_lowercase().contains(&query) {
+        if w.choosing {
+            for ws in &host.workspaces {
+                let id = ws.id;
+                let path = ws.path.display().to_string();
+                let name = host.workspace_name(&ws.path);
+                let mut button = t
+                    .button(
+                        format!("workspace-{}", id.workspace),
+                        format!("New chat on {} in {path}", host.name),
+                    )
+                    .help(path.clone())
+                    .px(10.)
+                    .h(35.)
+                    .gap(9.)
+                    .child(icon(&g::FOLDER, 16.).color(t.muted))
+                    .child(
+                        label(name, 13., 420., if host.online { t.ink } else { t.muted })
+                            .grow(1.)
+                            .min_w(0.)
+                            .truncate(),
+                    );
+                if host.online {
+                    button = button.on_press(move |w: &mut Window| w.chat.create(id));
+                } else {
+                    button = button.cursor(Cursor::Default).focusable(false);
+                }
+                list = list.child(button);
+            }
+            if index == 0 && w.chat.embedded() {
+                list = list.child(
+                    t.button("other-folder", "Choose another folder on this Mac")
+                        .px(10.)
+                        .gap(9.)
+                        .child(icon(&g::FOLDER, 16.).color(t.muted))
+                        .child(label("Other folder…", 13., 420., t.ink).grow(1.))
+                        .on_press(Window::local_folder),
+                );
+            }
             continue;
         }
-        count += 1;
-        let active = w.chat.selected == Some(id);
-        let mut entry = t
-            .button(format!("session-{id}"), title.clone())
-            .help_when_truncated(title.clone())
-            .px(10.)
-            .h(35.)
-            .gap(9.)
-            .fill(if active { t.soft } else { t.rail })
-            .child(icon(&BUBBLE, 16.).color(if active { t.ink } else { t.muted }))
-            .child(
-                label(title, 13., if active { 540. } else { 420. }, t.ink)
-                    .truncate()
-                    .grow(1.)
-                    .min_w(0.),
-            );
-        let status = match chat.session.activity {
-            Activity::AwaitingApproval => Some("Review"),
-            Activity::Running => Some("Working"),
-            Activity::Interrupted => Some("Stopped"),
-            Activity::Idle => None,
-        };
-        if let Some(st) = status {
-            entry = entry.child(label(
-                st,
-                11.,
-                520.,
-                if chat.busy() { t.accent } else { t.muted },
-            ));
-        } else if w.chat.unread.contains(&id) {
-            entry = entry.child(el().size(7., 7.).radius(4.).fill(t.accent));
+        let before = count;
+        for chat in w
+            .chat
+            .threads
+            .iter()
+            .filter(|thread| thread.id.runtime == runtime)
+        {
+            let id = chat.id;
+            let mut title = chat.title();
+            if title == "New chat" && chat.session.preview.is_none() {
+                if w.chat.selected == Some(id) && !w.chat.draft.is_empty() {
+                    title = "Draft".into()
+                } else if !chat.busy() {
+                    continue;
+                }
+            }
+            if !title.to_lowercase().contains(&query) {
+                continue;
+            }
+            count += 1;
+            let active = w.chat.selected == Some(id);
+            let mut entry = t
+                .button(format!("session-{id}"), title.clone())
+                .help_when_truncated(title.clone())
+                .px(10.)
+                .h(35.)
+                .gap(9.)
+                .fill(if active { t.soft } else { t.rail })
+                .child(icon(&BUBBLE, 16.).color(if active { t.ink } else { t.muted }))
+                .child(
+                    label(title, 13., if active { 540. } else { 420. }, t.ink)
+                        .truncate()
+                        .grow(1.)
+                        .min_w(0.),
+                );
+            let status = match chat.session.activity {
+                Activity::AwaitingApproval => Some("Review"),
+                Activity::Running => Some("Working"),
+                Activity::Interrupted => Some("Stopped"),
+                Activity::Idle => None,
+            };
+            if !host.online {
+                entry = entry.opacity(0.58).focusable(false).cursor(Cursor::Default);
+            } else if let Some(st) = status {
+                entry = entry.child(label(
+                    st,
+                    11.,
+                    520.,
+                    if chat.busy() { t.accent } else { t.muted },
+                ));
+            } else if w.chat.unread.contains(&id) {
+                entry = entry.child(el().size(7., 7.).radius(4.).fill(t.accent));
+            }
+            if host.online {
+                entry = entry.on_press(move |w: &mut Window, tx: &mut Tx| {
+                    w.drawer = false;
+                    w.chat.select(id);
+                    tx.focus("input", false);
+                });
+            }
+            list = list.child(entry);
         }
-        list = list.child(entry.on_press(move |w: &mut Window, tx: &mut Tx| {
-            w.drawer = false;
-            w.chat.select(id);
-            tx.focus("input", false);
-        }));
+        if w.chat.multi() && count == before && host.online && query.is_empty() {
+            list = list.child(label("No chats yet", 13., 420., t.muted).px(10.));
+        }
     }
-    if count == 0 {
+    if count == 0 && !w.choosing && (!w.chat.multi() || !query.is_empty()) {
         list = list.child(
             label(
                 if query.is_empty() {
@@ -203,27 +290,42 @@ fn sidebar(w: &Window, t: &Theme, width: f32) -> El {
         .gap(4.)
         .child(row().h(50.).window_drag())
         .child(
-            t.button("new", "New chat")
+            t.button("new", if w.choosing { "Cancel" } else { "New chat" })
                 .h(36.)
                 .fill(t.raised)
                 .border(1., t.line)
                 .shadow(1., 2., Color::srgb(0).alpha(0.035))
                 .gap(9.)
                 .px(10.)
-                .child(icon(&PEN, 17.).color(t.ink))
-                .child(label("New chat", 13., 540., t.ink))
+                .child(icon(if w.choosing { &g::CLOSE } else { &PEN }, 17.).color(t.ink))
+                .child(label(
+                    if w.choosing { "Cancel" } else { "New chat" },
+                    13.,
+                    540.,
+                    t.ink,
+                ))
                 .child(spacer())
                 .child(label("⌘N", 12., 440., t.muted))
                 .on_press(Window::new_chat),
         )
-        .child(find)
-        .child(
+        .child(if w.choosing {
+            row()
+                .px(10.)
+                .h(34.)
+                .center_y()
+                .child(label("Choose a workspace", 13., 540., t.ink))
+        } else {
+            find
+        })
+        .child(if w.chat.multi() {
+            el().h(3.)
+        } else {
             row()
                 .pt(19.)
                 .pb(6.)
                 .px(10.)
-                .child(label("Chats", 12., 560., t.muted)),
-        )
+                .child(label("Chats", 12., 560., t.muted))
+        })
         .child(list)
         .child(
             row()
@@ -342,7 +444,7 @@ fn transcript(w: &Window, t: &Theme, width: f32) -> El {
         };
         list = list.child(body.key(key));
     }
-    if busy && !chat.items.last().is_some_and(|i| i.kind == Kind::Assistant) {
+    if chat.online() && busy && !chat.items.last().is_some_and(|i| i.kind == Kind::Assistant) {
         list = list.child(
             row()
                 .center_y()
@@ -366,14 +468,14 @@ fn transcript(w: &Window, t: &Theme, width: f32) -> El {
 }
 
 fn notice(w: &Window, t: &Theme) -> El {
-    let mut n = col().w_full().gap(7.);
+    let mut n = col().key("notices").w_full().gap(7.);
     let panel = || col().radius(13.).padding(12.).gap(6.).fill(t.rail);
     if let Some(e) = w.chat.error() {
         let mut bar = row()
             .center_y()
             .gap(8.)
             .child(
-                label(e.message, 13., 460., t.ink)
+                label(&e.message, 13., 460., t.ink)
                     .grow(1.)
                     .min_w(0.)
                     .wrap_anywhere(),
@@ -384,7 +486,14 @@ fn notice(w: &Window, t: &Theme) -> El {
                     .child(label("Details", 13., 550., t.ink))
                     .on_press(|w: &mut Window| w.details = !w.details),
             );
-        if w.chat.current().is_some() {
+        if w.chat.conflict() && w.chat.online() {
+            bar = bar.child(
+                t.button("reload", "Reload host draft")
+                    .px(8.)
+                    .child(label("Reload draft", 13., 550., t.ink))
+                    .on_press(|w: &mut Window| w.chat.reload()),
+            );
+        } else if w.chat.connected() && w.chat.host().is_none_or(|h| h.online) {
             bar = bar.child(t.icon_button("dismiss", "Dismiss", &g::CLOSE).on_press(
                 |w: &mut Window| {
                     w.chat.dismiss();
@@ -419,7 +528,8 @@ fn notice(w: &Window, t: &Theme) -> El {
         }
         n = n.child(card);
     }
-    if let Some(c) = w.chat.current()
+    if w.chat.online()
+        && let Some(c) = w.chat.current()
         && c.session.activity == Activity::AwaitingApproval
         && let Some(item) = w.chat.items.iter().rev().find(|i| i.kind == Kind::Approval)
     {
@@ -452,6 +562,28 @@ fn composer(w: &Window, t: &Theme, width: f32) -> El {
     let Some(thread) = w.chat.current() else {
         return el();
     };
+    if !w.chat.online() {
+        let host = w.chat.host().unwrap();
+        let id = host.id;
+        return row()
+            .center()
+            .gap(12.)
+            .child(
+                label(
+                    format!("{} offline · Last known state", host.name),
+                    13.,
+                    480.,
+                    t.muted,
+                )
+                .truncate(),
+            )
+            .child(
+                t.button("reconnect", "Retry connection")
+                    .px(8.)
+                    .child(label("Retry", 13., 540., t.ink))
+                    .on_press(move |w: &mut Window| w.chat.retry(id)),
+            );
+    }
     if !thread.available {
         return row().center().child(label(
             "This chat is read-only. Start a new chat to continue.",
@@ -491,7 +623,11 @@ fn composer(w: &Window, t: &Theme, width: f32) -> El {
                 .center_y()
                 .gap(6.)
                 .child(icon(&TERMINAL, 16.).color(t.muted))
-                .child(label(thread.harness, 13., 510., t.ink)),
+                .child(
+                    label(&thread.harness, 13., 510., t.ink)
+                        .max_w(110.)
+                        .truncate(),
+                ),
         )
         .child(el().h(14.).w(1.).fill(t.line))
         .child(folder(w, t, width * 0.47))
@@ -549,25 +685,31 @@ fn composer(w: &Window, t: &Theme, width: f32) -> El {
 
 fn folder(w: &Window, t: &Theme, width: f32) -> El {
     let path = &w.chat.folder;
-    let name = path
-        .file_name()
-        .unwrap_or(path.as_os_str())
-        .to_string_lossy();
-    t.button("folder", "Start a chat in another folder")
-        .px(6.)
-        .gap(6.)
-        .max_w(width)
-        .help(format!("{} · New chat in folder  ⌘O", path.display()))
-        .child(icon(&g::FOLDER, 16.).color(t.muted))
-        .child(label(name, 13., 480., t.ink).shrink().truncate())
-        .child(icon(&g::CHEVRON_DOWN, 14.).color(t.muted))
-        .on_press(Window::folder)
+    let host = w.chat.host().unwrap();
+    let folder = host.workspace_name(path);
+    let name = if w.chat.multi() {
+        format!("{} · {}", host.name, folder)
+    } else {
+        folder
+    };
+    t.button(
+        "folder",
+        format!("{} · Start a chat in another folder", name),
+    )
+    .px(6.)
+    .gap(6.)
+    .max_w(width)
+    .help(format!("{} · New chat in folder  ⌘O", path.display()))
+    .child(icon(&g::FOLDER, 16.).color(t.muted))
+    .child(label(name, 13., 480., t.ink).shrink().truncate())
+    .child(icon(&g::CHEVRON_DOWN, 14.).color(t.muted))
+    .on_press(Window::folder)
 }
 
 pub fn render(w: &Window, cx: &mut Cx<Window>) -> El {
     let t = &Theme::new(cx.system_dark());
     let (width, height) = cx.window_size();
-    if w.chat.current().is_none() {
+    if !w.chat.connected() {
         return col()
             .w_full()
             .h_full()
@@ -656,6 +798,15 @@ pub fn render(w: &Window, cx: &mut Cx<Window>) -> El {
         }
     } else {
         content = content.child(transcript(w, t, col_w));
+    }
+    if w.chat.current().is_none() {
+        content = content.child(
+            t.button("pick-workspace", "Choose a workspace")
+                .px(14.)
+                .fill(t.soft)
+                .child(label("Choose a workspace", 14., 520., t.ink))
+                .on_press(Window::new_chat),
+        );
     }
     content = content.child(notice(w, t)).child(composer(w, t, col_w));
     if welcome {

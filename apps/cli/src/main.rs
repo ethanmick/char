@@ -1,15 +1,19 @@
 mod terminal;
 
+use char_api::client::*;
 use char_api::{
     Activity, Change, Command, Failure, Input, Kind, Result, Session, SessionId, Update,
 };
-use char_core::Runtime;
-use char_host::{Config, name, report};
-use char_storage_sqlite::Sqlite;
+use char_client::{
+    Client,
+    directory::{Directory, Host},
+};
+use char_host::{name, report};
+
 use std::{
     env,
     io::{self, BufRead, IsTerminal, Write},
-    path::{Path, PathBuf},
+    path::Path,
     process::ExitCode,
     time::Duration,
 };
@@ -31,9 +35,15 @@ Use /list to find an existing conversation.
 /quit             Exit Char";
 
 struct App {
-    runtime: Runtime<Sqlite>,
+    client: Client,
+    workspace: Workspace,
+    catalog: Catalog,
+    snapshot: Snapshot,
+    _listener: Option<char_host::Listener>,
+    owner: Option<char_host::Owner>,
+    host: Option<String>,
     id: SessionId,
-    config: Config,
+    tick_ms: u64,
     details: String,
 }
 
@@ -79,8 +89,9 @@ impl Panel {
             Self::Text(text) => Ok(text.clone()),
             Self::Sessions => {
                 let rows = app
-                    .runtime
-                    .sessions()?
+                    .catalog
+                    .sessions
+                    .clone()
                     .into_iter()
                     .map(|s| {
                         format!(
@@ -107,7 +118,10 @@ impl Panel {
                 let mut rows = vec![];
                 let mut cursor = None;
                 loop {
-                    let page = app.runtime.history(app.id, cursor, 100)?;
+                    if app.id == 0 {
+                        break;
+                    }
+                    let page = app.client.page(app.id, cursor, 100)?.items;
                     if page.is_empty() {
                         break;
                     }
@@ -137,49 +151,282 @@ enum Action {
 }
 
 impl App {
+    #[cfg(test)]
     fn open(home: &Path) -> Result<Self> {
-        let (mut runtime, config) = char_host::open(home)?;
-        #[cfg(all(test, not(feature = "scripted")))]
-        runtime.register(char_scripted::Scripted)?;
-        let id = match runtime.sessions()?.into_iter().find(|s| {
-            s.harness == config.default_harness
-                && s.workspace
-                    .as_ref()
-                    .is_none_or(|p| Some(p) == env::current_dir().ok().as_ref())
-        }) {
-            Some(s) => s.id,
-            None => runtime.create(&config.default_harness, "First session")?.id,
+        Self::start(home, &Options::default())
+    }
+
+    fn start(home: &Path, opts: &Options) -> Result<Self> {
+        let folder = env::current_dir()
+            .map_err(io_failure)?
+            .canonicalize()
+            .map_err(io_failure)?;
+        let mut owner = None;
+        let mut listener = None;
+        let mut tick_ms = 65;
+        let client = if let Some(name) = &opts.host {
+            char_host::remote(Directory::load(home)?.get(name)?)?
+        } else if opts.attach {
+            char_host::attach(home)?
+        } else {
+            let local = char_host::local(home, &folder, opts.share)?;
+            tick_ms = local.config.tick_ms;
+            listener = local.listener;
+            owner = local.owner;
+            local.client
         };
-        Ok(Self {
-            runtime,
-            id,
-            config,
+        let mut catalog = client.catalog()?;
+        if owner.is_some() {
+            let w = client.endpoint.register(&folder)?;
+            if !catalog.workspaces.iter().any(|x| x.id == w.id) {
+                catalog.workspaces.push(w);
+            }
+        }
+        let workspace = if let Some(requested) = &opts.workspace {
+            let mut matches = catalog.workspaces.iter().filter(|w| {
+                w.id.workspace.to_string() == *requested
+                    || w.path == Path::new(requested)
+                    || w.path.file_name() == Some(requested.as_ref())
+            });
+            matches.next().filter(|_| matches.next().is_none())
+        } else {
+            catalog
+                .workspaces
+                .iter()
+                .find(|w| opts.host.is_none() && w.path == folder)
+                .or_else(|| {
+                    catalog
+                        .sessions
+                        .iter()
+                        .find(|s| Some(s.id) == opts.session)
+                        .and_then(|s| {
+                            catalog
+                                .workspaces
+                                .iter()
+                                .find(|w| Some(&w.path) == s.workspace.as_ref())
+                        })
+                })
+                .or_else(|| {
+                    catalog
+                        .workspaces
+                        .first()
+                        .filter(|_| catalog.workspaces.len() == 1)
+                })
+        }
+        .ok_or_else(|| {
+            Failure::new(
+                "cli.workspace.select",
+                "Choose a shared folder with --workspace. Use char workspaces to list folders.",
+                "missing or ambiguous workspace",
+            )
+        })?
+        .clone();
+        let current = opts.session.or_else(|| {
+            catalog
+                .sessions
+                .iter()
+                .find(|s| {
+                    s.harness == catalog.default_harness
+                        && s.workspace.as_ref() == Some(&workspace.path)
+                })
+                .map(|s| s.id)
+        });
+        let snapshot = if let Some(id) = current {
+            let snap = client.open(id)?;
+            if opts.workspace.is_some() && snap.session.workspace.as_ref() != Some(&workspace.path)
+            {
+                return Err(Failure::new(
+                    "cli.workspace.mismatch",
+                    "Choose a session in this workspace.",
+                    "session and requested workspace differ",
+                ));
+            }
+            snap
+        } else {
+            // An empty attached host stays empty until the first explicit edit or creation.
+            Snapshot {
+                session: Session {
+                    id: 0,
+                    title: "New session".into(),
+                    activity: Activity::Idle,
+                    harness: catalog.default_harness.clone(),
+                    preview: None,
+                    workspace: Some(workspace.path.clone()),
+                    revision: 0,
+                    guard: Guard::default(),
+                },
+                page: Page {
+                    items: vec![],
+                    older: false,
+                },
+                draft: String::new(),
+            }
+        };
+        let mut app = Self {
+            client,
+            workspace,
+            catalog,
+            id: snapshot.session.id,
+            snapshot,
             details: "No errors this run.".into(),
-        })
+            _listener: listener,
+            owner,
+            tick_ms,
+            host: opts.host.clone(),
+        };
+        if app.id == 0 && app.owner.is_some() {
+            app.create(None, "First session")?;
+        }
+        Ok(app)
     }
 
     fn available(&self, s: &Session) -> bool {
-        self.runtime.capabilities(&s.harness).is_ok()
+        self.catalog.harnesses.contains_key(&s.harness)
     }
-
     fn current(&self) -> Result<Session> {
-        self.runtime.session(self.id)
+        Ok(self.snapshot.session.clone())
+    }
+    fn select(&mut self, id: SessionId) -> Result<()> {
+        let snapshot = self.client.open(id)?;
+        if self.owner.is_none()
+            && let Some(w) = self
+                .catalog
+                .workspaces
+                .iter()
+                .find(|w| Some(&w.path) == snapshot.session.workspace.as_ref())
+        {
+            self.workspace = w.clone();
+        }
+        self.id = id;
+        self.snapshot = snapshot;
+        self.catalog = self.client.catalog()?;
+        Ok(())
+    }
+    fn create(&mut self, harness: Option<&str>, title: &str) -> Result<()> {
+        let id = self.client.create(
+            self.workspace.id,
+            harness.unwrap_or(&self.catalog.default_harness),
+            title,
+            Uuid::new_v4(),
+        )?;
+        self.select(id.session)
     }
 
+    fn observe(&mut self, notice: Notice) -> Result<Option<Update>> {
+        if let Notice::Delta {
+            session,
+            revision,
+            text,
+        } = notice
+        {
+            if session != self.id || revision <= self.snapshot.session.revision {
+                return Ok(None);
+            }
+            if revision != self.snapshot.session.revision + 1 {
+                return self.observe(Notice::Gap);
+            }
+            let change = Change::Delta(text);
+            self.snapshot.session.revision = revision;
+            char_client::append(&mut self.snapshot.page.items, &change);
+            return Ok(Some(Update {
+                session,
+                revision,
+                change,
+            }));
+        }
+        let Notice::Changed {
+            session,
+            change,
+            draft,
+        } = notice
+        else {
+            if self.id != 0 {
+                self.select(self.id)?
+            } else {
+                self.catalog = self.client.catalog()?
+            }
+            return Ok(Some(Update {
+                session: self.id,
+                revision: self.snapshot.session.revision,
+                change: Change::Checkpoint,
+            }));
+        };
+        let session = *session;
+        let id = session.id;
+        let revision = session.revision;
+        if let Some(s) = self.catalog.sessions.iter_mut().find(|s| s.id == id) {
+            if revision >= s.revision {
+                *s = session.clone();
+            }
+        } else {
+            self.catalog.sessions.insert(0, session.clone());
+        }
+        if id == self.id {
+            if revision <= self.snapshot.session.revision {
+                return Ok(None);
+            }
+            if revision != self.snapshot.session.revision + 1 || change.is_none() {
+                self.select(id)?;
+            } else {
+                self.snapshot.session = session;
+                if let Some(draft) = draft {
+                    self.snapshot.draft = draft
+                }
+                if let Some(c) = &change {
+                    char_client::append(&mut self.snapshot.page.items, c);
+                }
+            }
+        }
+        Ok(Some(Update {
+            session: id,
+            revision,
+            change: change.unwrap_or(Change::Checkpoint),
+        }))
+    }
+    fn changes(&mut self) -> Result<Vec<Update>> {
+        let mut updates = vec![];
+        while let Some(event) = self.client.inbox.next_change(Duration::ZERO)? {
+            if let Some(update) = self.observe(event)? {
+                updates.push(update)
+            }
+        }
+        Ok(updates)
+    }
     fn dispatch(&mut self, command: Command) -> Result<Action> {
+        if self.id == 0 {
+            if !matches!(command, Command::Submit(_) | Command::SaveDraft(_)) {
+                return Err(Failure::new(
+                    "cli.empty",
+                    "Open an existing session first.",
+                    "control on empty selection",
+                ));
+            }
+            self.create(None, "First session")?;
+        }
         if matches!(command, Command::Submit(_))
-            && let Some(path) = self.current()?.workspace
-            && env::current_dir().ok().as_ref() != Some(&path)
+            && self.owner.is_some()
+            && self.current()?.workspace.as_ref() != Some(&self.workspace.path)
         {
             return Err(Failure::new(
                 "cli.workspace",
                 "Reopen Char in this session’s original folder or use /new here.",
-                format!("outside {}", path.display()),
+                "outside original workspace",
             ));
         }
-        self.runtime.dispatch(self.id, command).map(Action::Changed)
+        let update = self.client.command(
+            self.client.target(self.id),
+            self.snapshot.session.guard,
+            command,
+            Uuid::new_v4(),
+        )?;
+        while self.snapshot.session.revision < update.revision {
+            let Some(event) = self.client.inbox.next_change(Duration::from_secs(20))? else {
+                return Err(char_client::offline("missing accepted revision"));
+            };
+            self.observe(event)?;
+        }
+        Ok(Action::Changed(update))
     }
-
     fn message(&mut self, text: &str) -> Result<Action> {
         let command = match self.current()?.activity {
             Activity::Running | Activity::AwaitingApproval => Command::Steer(text.into()),
@@ -195,25 +442,16 @@ impl App {
             "/help" => return Ok(Action::Show(Panel::Text(help()))),
             #[cfg(feature = "scripted")]
             "/scripted" => {
-                self.id = self
-                    .runtime
-                    .create(
-                        char_scripted::ID,
-                        if arg.is_empty() { "Offline test" } else { arg },
-                    )?
-                    .id;
+                self.create(
+                    Some(char_scripted::ID),
+                    if arg.is_empty() { "Offline test" } else { arg },
+                )?;
                 return Ok(Action::Opened);
             }
             "/details" => return Ok(Action::Show(Panel::Text(self.details.clone()))),
             "/quit" => return Ok(Action::Quit),
             "/new" => {
-                self.id = self
-                    .runtime
-                    .create(
-                        &self.config.default_harness,
-                        if arg.is_empty() { "New session" } else { arg },
-                    )?
-                    .id;
+                self.create(None, if arg.is_empty() { "New session" } else { arg })?;
                 return Ok(Action::Opened);
             }
             "/switch" => {
@@ -224,13 +462,13 @@ impl App {
                         "expected integer ID",
                     )
                 })?;
-                self.id = self.runtime.session(id)?.id;
+                self.select(id)?;
                 return Ok(Action::Opened);
             }
             "/list" => return Ok(Action::Show(Panel::Sessions)),
             "/history" => return Ok(Action::Show(Panel::History)),
             "/draft" => Command::SaveDraft(arg.into()),
-            "/send" => Command::Submit(Input::Message(self.runtime.draft(self.id)?)),
+            "/send" => Command::Submit(Input::Message(self.snapshot.draft.clone())),
             "/stop" => Command::Stop,
             "/allow" | "/deny" => Command::Decide(name == "/allow"),
             "/steer" => Command::Steer(arg.into()),
@@ -265,12 +503,13 @@ impl App {
         let mut error = None;
         let mut streaming = false;
         while self
-            .runtime
-            .sessions()?
+            .catalog
+            .sessions
             .iter()
+            .filter(|s| self.owner.is_some() || s.id == self.id)
             .any(|s| s.activity == Activity::Running)
         {
-            let updates = self.runtime.tick()?;
+            let updates = self.changes()?;
             if updates.is_empty() {
                 std::thread::sleep(Duration::from_millis(15));
             }
@@ -347,11 +586,12 @@ impl App {
             }
         }
         self.wait()?;
-        if self
-            .runtime
-            .sessions()?
-            .iter()
-            .any(|s| s.activity == Activity::AwaitingApproval)
+        if self.owner.is_some()
+            && self
+                .catalog
+                .sessions
+                .iter()
+                .any(|s| s.activity == Activity::AwaitingApproval)
         {
             return Err(Failure::new(
                 "cli.approval.eof",
@@ -370,44 +610,119 @@ fn help() -> String {
     HELP.into()
 }
 
+#[derive(Default)]
+struct Options {
+    host: Option<String>,
+    workspace: Option<String>,
+    session: Option<i64>,
+    share: bool,
+    attach: bool,
+    bin: Option<String>,
+    profile: Option<String>,
+}
+fn usage() -> Failure {
+    Failure::new(
+        "cli.args",
+        "Use char --help for available options.",
+        "invalid argument or missing value",
+    )
+}
 fn run() -> Result<ExitCode> {
     let mut home = char_host::home();
-    let mut args = env::args_os().skip(1);
+    let mut opts = Options::default();
+    let mut args = env::args().skip(1);
+    let mut positional = vec![];
     while let Some(arg) = args.next() {
-        match arg.to_str() {
-            Some("--help" | "-h") => {
-                println!(
-                    "Char · Codex with ChatGPT\n\nUsage: char [--home DIR] [--details]\n\n{}\n\nPiped input accepts /wait to finish active replies.",
-                    help()
-                );
+        let mut value = || args.next().ok_or_else(usage);
+        match arg.as_str() {
+            "--help" | "-h" => {
+                println!("Char · Codex with ChatGPT
+
+char [--home DIR] [--share | --attach | --host NAME] [--workspace PATH_OR_ID] [--session ID] [--details]
+char serve [--home DIR]
+char bridge [--home DIR]
+char hosts [add NAME SSH_DESTINATION [--bin PATH] [--profile DIR] | remove NAME]
+char workspaces [--host NAME]
+
+{}\n\nPiped input accepts /wait to finish active replies.",help());
                 return Ok(ExitCode::SUCCESS);
             }
-            Some("--home") => home = args.next().map(PathBuf::from),
-            Some("--details") => {}
-            _ => {
-                return Err(Failure::new(
-                    "cli.args",
-                    "Use char --help for available options.",
-                    "unknown argument",
-                ));
-            }
+            "--home" => home = Some(value()?.into()),
+            "--host" => opts.host = Some(value()?),
+            "--workspace" => opts.workspace = Some(value()?),
+            "--session" => opts.session = Some(value()?.parse().map_err(|_| usage())?),
+            "--share" => opts.share = true,
+            "--attach" => opts.attach = true,
+            "--bin" => opts.bin = Some(value()?),
+            "--profile" => opts.profile = Some(value()?),
+            "--details" => {}
+            s if s.starts_with('-') => return Err(usage()),
+            _ => positional.push(arg),
         }
     }
-    let mut app = App::open(&home.ok_or_else(|| {
-        Failure::new(
-            "profile.path",
-            "Choose a profile folder with --home DIR.",
-            "missing home",
-        )
-    })?)?;
-    if io::stdin().is_terminal() && io::stdout().is_terminal() {
-        terminal::run(&mut app)?;
-        Ok(ExitCode::SUCCESS)
-    } else {
-        app.batch()
+    let home = home.ok_or_else(usage)?;
+    if [opts.share, opts.attach, opts.host.is_some()]
+        .into_iter()
+        .filter(|v| *v)
+        .count()
+        > 1
+    {
+        return Err(usage());
     }
+    let words: Vec<_> = positional.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        ["serve"] if opts.host.is_none() => {
+            char_host::serve(&home, &env::current_dir().map_err(io_failure)?)?
+        }
+        ["bridge"] if opts.host.is_none() => char_host::bridge(&home)?,
+        ["hosts", "add", name, destination] => {
+            let mut dir = Directory::load(&home)?;
+            let mut host = Host {
+                name: name.to_string(),
+                runtime: Uuid::nil(),
+                connector: "ssh".into(),
+                destination: destination.to_string(),
+                executable: opts.bin.unwrap_or_else(|| "char".into()),
+                profile: opts.profile,
+            };
+            host.runtime = char_host::remote(&host)?.runtime;
+            dir.add(host)?;
+            dir.save(&home)?;
+            println!("Added {name}");
+        }
+        ["hosts", "remove", name] => {
+            let mut dir = Directory::load(&home)?;
+            dir.get(name)?;
+            dir.0.retain(|h| h.name != *name);
+            dir.save(&home)?;
+        }
+        ["hosts"] => {
+            for host in Directory::load(&home)?.0 {
+                println!("{}  {}  {}", host.name, host.destination, host.runtime);
+            }
+        }
+        ["workspaces"] => {
+            let client = if let Some(name) = opts.host {
+                char_host::remote(Directory::load(&home)?.get(&name)?)?
+            } else {
+                char_host::attach(&home)?
+            };
+            for workspace in client.catalog()?.workspaces {
+                println!("{}  {}", workspace.id.workspace, workspace.path.display())
+            }
+        }
+        [] => {
+            let mut app = App::start(&home, &opts)?;
+            if io::stdin().is_terminal() && io::stdout().is_terminal() {
+                terminal::run(&mut app)?;
+            } else {
+                return app.batch();
+            }
+        }
+        _ => return Err(usage()),
+    }
+    Ok(ExitCode::SUCCESS)
 }
-
 fn main() -> ExitCode {
     run().unwrap_or_else(|e| {
         eprintln!("{e}");

@@ -1,20 +1,24 @@
 //! Shared composition root for local clients. No window or terminal dependencies.
+mod server;
 mod worker;
 use char_api::{Failure, Result};
 use char_core::{Runtime, Storage};
 use char_storage_sqlite::Sqlite;
 use serde::Deserialize;
+pub use server::*;
 use std::{
     env, fs, io,
     path::{Path, PathBuf},
 };
-pub use worker::connect;
+pub use worker::{Handle, Owner};
 
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub default_harness: String,
     pub tick_ms: u64,
+    pub share: bool,
+    pub workspaces: Vec<PathBuf>,
 }
 
 impl Default for Config {
@@ -22,10 +26,21 @@ impl Default for Config {
         Self {
             default_harness: char_codex::ID.into(),
             tick_ms: 65,
+            share: false,
+            workspaces: vec![],
         }
     }
 }
 
+impl Config {
+    pub fn shared_folders(&self, folder: &Path) -> Vec<PathBuf> {
+        if self.workspaces.is_empty() {
+            vec![folder.into()]
+        } else {
+            self.workspaces.clone()
+        }
+    }
+}
 fn config(home: &Path) -> Result<Config> {
     let path = home.join("config.json");
     let cfg: Config = match fs::read(path) {
@@ -112,4 +127,76 @@ pub fn open(home: &Path) -> Result<(Runtime<Sqlite>, Config)> {
     #[cfg(feature = "scripted")]
     runtime.register(char_scripted::Scripted)?;
     Ok((runtime, config))
+}
+
+/// Select the launch folder only for interactive desktop startup. Attaching and
+/// discovering hosts never creates a session.
+pub fn workspace(
+    local: Local,
+    folder: &Path,
+    dir: char_client::directory::Directory,
+) -> Result<(
+    char_client::routes::Routes,
+    char_api::client::Catalog,
+    Option<char_api::client::Snapshot>,
+    char_client::routes::Driver,
+)> {
+    use char_api::client::*;
+    let Local {
+        home,
+        client,
+        owner,
+        listener,
+        embedded,
+        ..
+    } = local;
+    let mut catalog = client.catalog()?;
+    let selected = if embedded {
+        let workspace = client.endpoint.register(folder)?;
+        let id = match catalog.sessions.iter().find(|s| {
+            s.harness == catalog.default_harness && s.workspace.as_ref() == Some(&workspace.path)
+        }) {
+            Some(s) => s.id,
+            None => {
+                client
+                    .create(
+                        workspace.id,
+                        &catalog.default_harness,
+                        "New chat",
+                        Uuid::new_v4(),
+                    )?
+                    .session
+            }
+        };
+        catalog = client.catalog()?;
+        Some(id)
+    } else {
+        catalog
+            .sessions
+            .iter()
+            .find(|s| s.workspace.as_deref() == Some(folder))
+            .or_else(|| catalog.sessions.first())
+            .map(|s| s.id)
+    };
+    let snapshot = selected.map(|id| client.open(id)).transpose()?;
+    let (routes, drive) = char_client::routes::route(
+        client,
+        embedded,
+        dir,
+        std::sync::Arc::new(char_ssh::Ssh),
+        snapshot
+            .as_ref()
+            .map(|s| (s.session.id, s.session.revision)),
+        move || attach(&home),
+    );
+    Ok((
+        routes,
+        catalog,
+        snapshot,
+        Box::new(move |publish| {
+            drive(publish);
+            drop(listener);
+            drop(owner);
+        }),
+    ))
 }

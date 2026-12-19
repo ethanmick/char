@@ -1,0 +1,277 @@
+//! Non-blocking routing for workspace plugins. One independent connection per profile.
+use crate::{
+    Client,
+    directory::{Connector, Directory},
+};
+use char_api::{client::*, *};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, mpsc},
+    thread,
+    time::Duration,
+};
+
+pub struct Routes {
+    pub local: RuntimeId,
+    pub embedded: bool,
+    pub names: Vec<(RuntimeId, String)>,
+    senders: HashMap<RuntimeId, mpsc::SyncSender<Action>>,
+}
+pub enum Action {
+    Select(SessionRef),
+    New(WorkspaceRef),
+    Folder(PathBuf),
+    Earlier(SessionRef, i64),
+    Run(SessionRef, Guard, Command),
+    Retry,
+}
+pub enum Event {
+    Connected(Catalog),
+    Open(SessionRef, Snapshot),
+    Older(SessionRef, Page),
+    Delta(SessionRef, i64, String),
+    Changed(RuntimeId, Session, Option<Change>, Option<String>),
+    Saved(SessionRef, i64, String),
+    Offline(RuntimeId, Failure),
+    Error(RuntimeId, Option<SessionRef>, Failure),
+}
+pub type Driver = Box<dyn FnOnce(Box<dyn Fn(Event) + Send>) + Send>;
+type Events = mpsc::SyncSender<Event>;
+impl Routes {
+    pub fn post(&self, id: RuntimeId, action: Action) -> Result<()> {
+        let target = match &action {
+            Action::Select(s) | Action::Earlier(s, _) | Action::Run(s, ..) => s.runtime,
+            Action::New(w) => w.runtime,
+            Action::Folder(_) => self.local,
+            Action::Retry => id,
+        };
+        if target != id {
+            return Err(crate::unexpected());
+        }
+        self.senders
+            .get(&id)
+            .ok_or_else(crate::unexpected)?
+            .try_send(action)
+            .map_err(|e| {
+                Failure::new(
+                    "client.queue",
+                    "The connection is busy. Try again shortly.",
+                    e,
+                )
+            })
+    }
+}
+
+pub fn route(
+    local: Client,
+    embedded: bool,
+    dir: Directory,
+    connector: Arc<dyn Connector>,
+    initial: Option<(SessionId, i64)>,
+    reconnect_local: impl Fn() -> Result<Client> + Send + 'static,
+) -> (Routes, Driver) {
+    let mut routes = Routes {
+        local: local.runtime,
+        embedded,
+        names: vec![(local.runtime, "This Mac".into())],
+        senders: HashMap::new(),
+    };
+    let (tx, rx) = mpsc::sync_channel(64);
+    routes.senders.insert(local.runtime, tx);
+    let (events, out) = mpsc::sync_channel(128);
+    let mut remote = vec![];
+    for host in dir.0 {
+        if host.runtime == local.runtime {
+            continue;
+        }
+        routes.names.push((host.runtime, host.name.clone()));
+        let (tx, rx) = mpsc::sync_channel(64);
+        routes.senders.insert(host.runtime, tx);
+        remote.push((host, rx));
+    }
+    let driver = Box::new(move |publish: Box<dyn Fn(Event) + Send>| {
+        for (host, commands) in remote {
+            let (connector, events) = (connector.clone(), events.clone());
+            thread::spawn(move || {
+                reconnect(host.runtime, || connector.connect(&host), commands, events)
+            });
+        }
+        let local_thread = thread::spawn(move || {
+            if let Err(e) = drive(&local, &rx, &events, initial) {
+                let runtime = local.runtime;
+                drop(local);
+                let _ = events.send(Event::Offline(runtime, e));
+                reconnect(runtime, reconnect_local, rx, events);
+            }
+        });
+        // Disconnected SSH hosts may be in a handshake. Do not hold up local shutdown.
+        loop {
+            match out.recv_timeout(Duration::from_millis(40)) {
+                Ok(event) => publish(event),
+                Err(mpsc::RecvTimeoutError::Timeout) if !local_thread.is_finished() => {}
+                _ => break,
+            }
+        }
+        let _ = local_thread.join();
+    });
+    (routes, driver)
+}
+fn reconnect(
+    runtime: RuntimeId,
+    connect: impl Fn() -> Result<Client>,
+    commands: mpsc::Receiver<Action>,
+    events: Events,
+) {
+    loop {
+        let result = connect().and_then(|client| {
+            if client.runtime != runtime {
+                return Err(crate::unexpected());
+            }
+            let catalog = client.catalog()?;
+            // Discard any old intentions before announcing this new connection.
+            while commands.try_recv().is_ok() {}
+            let _ = events.send(Event::Connected(catalog));
+            drive(&client, &commands, &events, None)
+        });
+        let Err(e) = result else { break };
+        if events.send(Event::Offline(runtime, e)).is_err() {
+            break;
+        }
+        match commands.recv_timeout(Duration::from_secs(8)) {
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Ok(Action::Retry) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Ok(_) => continue,
+        }
+    }
+}
+fn drive(
+    client: &Client,
+    rx: &mpsc::Receiver<Action>,
+    events: &Events,
+    initial: Option<(SessionId, i64)>,
+) -> Result<()> {
+    let runtime = client.runtime;
+    let mut selected = initial.map(|s| s.0);
+    let mut revision = initial.map(|s| s.1);
+    loop {
+        match rx.recv_timeout(Duration::from_millis(12)) {
+            Ok(action) => {
+                let target = match &action {
+                    Action::Run(id, ..) => Some(*id),
+                    _ => None,
+                };
+                match handle(client, action) {
+                    Ok(Some(event)) => {
+                        if let Event::Open(id, s) = &event {
+                            selected = Some(id.session);
+                            revision = Some(s.session.revision);
+                        }
+                        if events.send(event).is_err() {
+                            return Ok(());
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) if e.site == "client.offline" => return Err(e),
+                    Err(e) => {
+                        let _ = events.send(Event::Error(runtime, target, e));
+                    }
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        for _ in 0..128 {
+            let Some(notice) = client.inbox.next_change(Duration::ZERO)? else {
+                break;
+            };
+            match notice {
+                Notice::Delta {
+                    session,
+                    revision: next,
+                    text,
+                } => {
+                    if selected != Some(session) || revision.is_none_or(|r| next <= r) {
+                        continue;
+                    }
+                    if revision.is_some_and(|r| next != r + 1) {
+                        let _ = events.send(Event::Connected(client.catalog()?));
+                        revision = None;
+                    } else {
+                        revision = Some(next);
+                        let _ = events.send(Event::Delta(client.target(session), next, text));
+                    }
+                }
+                Notice::Changed {
+                    session,
+                    change,
+                    draft,
+                } => {
+                    if Some(session.id) == selected {
+                        if revision.is_some_and(|r| session.revision <= r) {
+                            continue;
+                        }
+                        if revision.is_some_and(|r| session.revision != r + 1) || change.is_none() {
+                            let _ = events.send(Event::Connected(client.catalog()?));
+                            revision = None;
+                            continue;
+                        }
+                        revision = Some(session.revision);
+                    }
+                    let _ = events.send(Event::Changed(runtime, *session, change, draft));
+                }
+                Notice::Gap => {
+                    let _ = events.send(Event::Connected(client.catalog()?));
+                    revision = None;
+                }
+            }
+        }
+    }
+}
+
+fn handle(client: &Client, action: Action) -> Result<Option<Event>> {
+    Ok(Some(match action {
+        Action::Select(id) => Event::Open(id, client.open(id.session)?),
+        Action::Folder(path) => {
+            return handle(client, Action::New(client.endpoint.register(&path)?.id));
+        }
+        Action::New(workspace) => {
+            let catalog = client.catalog()?;
+            let folder = &catalog
+                .workspaces
+                .iter()
+                .find(|w| w.id == workspace)
+                .ok_or_else(crate::unexpected)?
+                .path;
+            for s in &catalog.sessions {
+                if s.workspace.as_ref() == Some(folder)
+                    && s.preview.is_none()
+                    && s.activity == Activity::Idle
+                    && s.harness == catalog.default_harness
+                    && s.revision == 0
+                {
+                    let id = client.target(s.id);
+                    return Ok(Some(Event::Open(id, client.open(s.id)?)));
+                }
+            }
+            let id = client.create(
+                workspace,
+                &catalog.default_harness,
+                "New chat",
+                Uuid::new_v4(),
+            )?;
+            Event::Open(id, client.open(id.session)?)
+        }
+        Action::Earlier(id, before) => Event::Older(id, client.page(id.session, Some(before), 50)?),
+        Action::Run(id, guard, command) => {
+            let saved = if let Command::SaveDraft(text) = &command {
+                Some(text.clone())
+            } else {
+                None
+            };
+            client.command(id, guard, command, Uuid::new_v4())?;
+            return Ok(saved.map(|text| Event::Saved(id, guard.draft + 1, text)));
+        }
+        Action::Retry => return Ok(None),
+    }))
+}

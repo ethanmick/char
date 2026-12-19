@@ -1,9 +1,30 @@
 //! The host drives this single-writer runtime from a worker or its CLI event loop.
+use char_api::client::{Guard, OperationId};
 use char_api::{
     Activity, Capabilities, Change, Command, Failure, Input, Item, Kind, Result, Session,
     SessionId, Update,
 };
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+
+/// Stable, length-delimited intent. No wire encoding or second copy of the prompt.
+pub struct Receipt {
+    pub operation: OperationId,
+    pub fingerprint: [u8; 32],
+}
+impl Receipt {
+    fn new(operation: OperationId, parts: &[&str]) -> Self {
+        let mut hash = Sha256::new();
+        for part in parts {
+            hash.update((part.len() as u64).to_be_bytes());
+            hash.update(part.as_bytes());
+        }
+        Self {
+            operation,
+            fingerprint: hash.finalize().into(),
+        }
+    }
+}
 
 /// An opaque harness checkpoint. Only the owning plugin interprets its contents.
 pub struct Archive {
@@ -13,7 +34,7 @@ pub struct Archive {
 
 pub enum Write<'a> {
     Draft(&'a str),
-    Begin(&'a Input),
+    Begin(&'a Input, Option<&'a Receipt>),
     Record(Kind, &'a str),
     Delta(&'a str),
     Checkpoint(&'a Archive),
@@ -26,11 +47,21 @@ pub enum Write<'a> {
 }
 
 pub trait Storage {
+    fn lookup(&self, receipt: &Receipt) -> Result<Option<(SessionId, i64)>>;
     fn create_in(
         &mut self,
         harness: &str,
         title: &str,
         folder: Option<&std::path::Path>,
+    ) -> Result<Session> {
+        self.create_once(harness, title, folder, None)
+    }
+    fn create_once(
+        &mut self,
+        harness: &str,
+        title: &str,
+        folder: Option<&std::path::Path>,
+        receipt: Option<&Receipt>,
     ) -> Result<Session>;
     fn sessions(&self) -> Result<Vec<Session>>;
     fn session(&self, id: SessionId) -> Result<Session>;
@@ -110,6 +141,45 @@ impl<S: Storage> Runtime<S> {
         }
     }
 
+    pub fn storage(&self) -> &S {
+        &self.store
+    }
+    pub fn harnesses(&self) -> BTreeMap<String, Capabilities> {
+        self.harnesses
+            .iter()
+            .map(|(id, h)| (id.to_string(), h.capabilities()))
+            .collect()
+    }
+
+    pub fn create_once(
+        &mut self,
+        operation: OperationId,
+        harness: &str,
+        title: &str,
+        folder: &std::path::Path,
+    ) -> Result<SessionId> {
+        let receipt = Receipt::new(
+            operation,
+            &[
+                "create",
+                harness,
+                title,
+                folder
+                    .to_str()
+                    .ok_or_else(|| invalid("workspace encoding"))?,
+            ],
+        );
+        if let Some((id, _)) = self.store.lookup(&receipt)? {
+            return Ok(id);
+        }
+        self.harness(harness)?;
+        nonempty(title)?;
+        Ok(self
+            .store
+            .create_once(harness, title, Some(folder), Some(&receipt))?
+            .id)
+    }
+
     pub fn register(&mut self, harness: impl Harness + 'static) -> Result<()> {
         if self.harnesses.contains_key(harness.id()) {
             return Err(invalid("duplicate harness registration"));
@@ -155,7 +225,71 @@ impl<S: Storage> Runtime<S> {
         self.store.history(id, before, limit.min(200))
     }
 
+    /// Apply the caller's observed preconditions on the single writer, before any side effect.
+    pub fn checked(
+        &mut self,
+        id: SessionId,
+        expected: Guard,
+        operation: OperationId,
+        command: Command,
+    ) -> Result<Update> {
+        let receipt = if let Command::Submit(input) = &command {
+            let id_text = id.to_string();
+            let version = expected.draft.to_string();
+            let signature = match input {
+                Input::Message(text) => {
+                    Receipt::new(operation, &["submit", &id_text, &version, text])
+                }
+                Input::Event { source, key, text } => {
+                    Receipt::new(operation, &["event", &id_text, source, key, text])
+                }
+            };
+            if let Some((session, revision)) = self.store.lookup(&signature)? {
+                return Ok(Update {
+                    session,
+                    revision,
+                    change: Change::Duplicate,
+                });
+            }
+            Some(signature)
+        } else {
+            None
+        };
+        let guard = self.session(id)?.guard;
+        match &command {
+            Command::Stop | Command::Steer(_) | Command::Decide(_)
+                if expected.run.is_none() || guard.run != expected.run =>
+            {
+                return Err(invalid("run changed"));
+            }
+            Command::Decide(_)
+                if guard.approval != expected.approval || expected.approval.is_none() =>
+            {
+                return Err(invalid("request changed"));
+            }
+            Command::SaveDraft(_) | Command::Submit(Input::Message(_)) | Command::Steer(_)
+                if guard.draft != expected.draft =>
+            {
+                return Err(Failure::new(
+                    "draft.conflict",
+                    "The draft changed on another device. Copy your edits and reopen the chat to compare them.",
+                    "draft version mismatch",
+                ));
+            }
+            _ => {}
+        }
+        self.apply(id, command, receipt.as_ref())
+    }
+
     pub fn dispatch(&mut self, id: SessionId, command: Command) -> Result<Update> {
+        self.apply(id, command, None)
+    }
+    fn apply(
+        &mut self,
+        id: SessionId,
+        command: Command,
+        receipt: Option<&Receipt>,
+    ) -> Result<Update> {
         let session = self.session(id)?;
         let state = session.activity;
         let (revision, change) = match command {
@@ -193,9 +327,9 @@ impl<S: Storage> Runtime<S> {
                     return Err(invalid("resume unsupported"));
                 }
                 let run = harness.prepare(&session, &input, archive)?;
-                let revision = self
-                    .store
-                    .write(id, Activity::Running, Write::Begin(&input))?;
+                let revision =
+                    self.store
+                        .write(id, Activity::Running, Write::Begin(&input, receipt))?;
                 self.runs.insert(id, run);
                 (revision, Change::Added(kind, input.text().to_owned()))
             }
@@ -234,9 +368,9 @@ impl<S: Storage> Runtime<S> {
                         (rev, Change::Added(Kind::Decision, text.into()))
                     }
                     Command::Stop if caps.cancellation => {
+                        let rev = self.store.write(id, Activity::Idle, Write::Stop)?;
                         run.cancel();
                         self.runs.remove(&id);
-                        let rev = self.store.write(id, Activity::Idle, Write::Stop)?;
                         (rev, Change::Added(Kind::Status, "Stopped".into()))
                     }
                     _ => return Err(invalid("unsupported control or no pending request")),
@@ -279,7 +413,7 @@ impl<S: Storage> Runtime<S> {
                         id,
                         Activity::Interrupted,
                         Write::Failed {
-                            message: error.message,
+                            message: &error.message,
                             restore_input,
                         },
                     )?;

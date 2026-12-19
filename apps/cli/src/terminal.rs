@@ -29,6 +29,7 @@ impl Drop for Terminal {
 struct View {
     draft: String,
     unsaved: bool,
+    version: i64,
     command: Option<String>,
     cursor: usize,
     notice: Option<Panel>,
@@ -86,11 +87,12 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 
 impl View {
     fn load(app: &App) -> Result<Self> {
-        let draft = app.runtime.draft(app.id)?;
+        let draft = app.snapshot.draft.clone();
         Ok(Self {
             cursor: draft.len(),
             draft,
             unsaved: false,
+            version: app.snapshot.session.guard.draft,
             command: None,
             notice: None,
             scroll: 0,
@@ -99,8 +101,15 @@ impl View {
 
     fn save(&mut self, app: &mut App) -> Result<()> {
         if self.unsaved {
-            app.runtime
-                .dispatch(app.id, Command::SaveDraft(self.draft.clone()))?;
+            if self.version != app.snapshot.session.guard.draft {
+                return Err(Failure::new(
+                    "cli.draft.conflict",
+                    "The draft changed elsewhere. Copy your edits and press Ctrl+G to reload.",
+                    "saved version differs from local edit base",
+                ));
+            }
+            app.dispatch(Command::SaveDraft(self.draft.clone()))?;
+            self.version = app.snapshot.session.guard.draft;
             self.unsaved = false;
         }
         Ok(())
@@ -139,6 +148,16 @@ impl View {
             },
             session.title
         );
+        if app.owner.is_none()
+            && let Some(path) = session.workspace.as_deref()
+        {
+            let host = app.host.as_deref().unwrap_or("Local");
+            let mut folder = path.display().to_string();
+            if host.width() + folder.width() + 32 > width {
+                folder = char_client::workspace_name(&app.catalog.workspaces, path);
+            }
+            title = format!("{host} · {folder}  {title}");
+        }
         if title.width() > width {
             title = format!("{}…", clipped(&title, width - 1));
         }
@@ -146,7 +165,7 @@ impl View {
         if let Some(notice) = &self.notice {
             lines.extend(wrap(&notice.render(app)?, width));
         } else {
-            for item in app.runtime.history(app.id, None, 50)? {
+            for item in &app.snapshot.page.items {
                 lines.extend(wrap(
                     &format!("{}  {}", label(item.kind, &session.harness), item.text),
                     width,
@@ -159,7 +178,7 @@ impl View {
                         width,
                     ));
                 } else if name(&session.harness) == "Codex" {
-                    let cwd = env::current_dir().map_err(io_failure)?;
+                    let cwd = &app.workspace.path;
                     lines.extend(wrap(&format!("Working in {}\n\nSend a message to use your ChatGPT sign-in. Codex can edit this workspace.",cwd.display()),width));
                 } else {
                     lines.extend(wrap("Scripted chat · offline\n\nType a message or try an example.\n  slow        Steer or stop a reply\n  permission  Review a request",width));
@@ -257,10 +276,6 @@ impl View {
             Action::Opened => *self = Self::load(app)?,
             Action::Show(text) => self.notice = Some(text),
             Action::Changed(update) => {
-                if sending && matches!(update.change, Change::Added(Kind::Steering, _)) {
-                    app.runtime
-                        .dispatch(app.id, Command::SaveDraft(String::new()))?;
-                }
                 *self = Self::load(app)?;
                 if update.change == Change::Duplicate {
                     self.notice = Some(Panel::Text("Event already recorded.".into()));
@@ -282,6 +297,10 @@ impl View {
             Char('d') if ctrl => {
                 self.save(app)?;
                 return Ok(true);
+            }
+            Char('g') if ctrl && self.unsaved => {
+                app.select(app.id)?;
+                *self = Self::load(app)?;
             }
             Char('r') if ctrl && self.unsaved => {
                 self.reset();
@@ -373,7 +392,7 @@ pub fn run(app: &mut App) -> Result<()> {
     let _terminal = Terminal;
     execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste).map_err(io_failure)?;
     let mut view = View::load(app)?;
-    let interval = Duration::from_millis(app.config.tick_ms);
+    let interval = Duration::from_millis(app.tick_ms);
     let mut next = Instant::now() + interval;
     let mut dirty = true;
     loop {
@@ -388,10 +407,12 @@ pub fn run(app: &mut App) -> Result<()> {
                 Ok(false) => {}
                 Err(e) => {
                     app.details = report(&e);
-                    let message = if view.unsaved {
+                    let message = if view.unsaved && e.site.ends_with("draft.conflict") {
+                        "The draft changed elsewhere. Copy your edits and press Ctrl+G to reload."
+                    } else if view.unsaved {
                         "Draft unsaved. Ctrl+R to retry."
                     } else {
-                        e.message
+                        &e.message
                     };
                     view.notice = Some(Panel::Text(format!(
                         "{message}\n\n/details   Show error report"
@@ -401,12 +422,21 @@ pub fn run(app: &mut App) -> Result<()> {
             dirty = true;
         }
         if Instant::now() >= next {
-            for update in app.runtime.tick()? {
+            for update in app.changes()? {
+                if update.session == app.id && !view.unsaved {
+                    view.version = app.snapshot.session.guard.draft;
+                }
+                if update.session == app.id && !view.unsaved && view.draft != app.snapshot.draft {
+                    view.draft = app.snapshot.draft.clone();
+                    if view.command.is_none() {
+                        view.cursor = view.draft.len();
+                    }
+                }
                 if let Change::Failed(error) = update.change {
                     app.details = report(&error);
                     if update.session == app.id {
                         if view.draft.is_empty() && !view.unsaved {
-                            view.draft = app.runtime.draft(app.id)?;
+                            view.draft = app.snapshot.draft.clone();
                             if view.command.is_none() {
                                 view.cursor = view.draft.len();
                             }
@@ -452,13 +482,17 @@ mod tests {
         view.submit(&mut app)?;
         let list = view.notice.as_ref().unwrap();
         assert!(list.render(&app)?.contains("Replying"));
-        for _ in 0..100 {
-            app.runtime.tick()?;
+        for _ in 0..500 {
+            app.changes()?;
+            if list.render(&app)?.contains("First session  ·  Ready") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
         assert!(list.render(&app)?.contains("First session  ·  Ready"));
         view.input(&mut app, press(KeyCode::Enter))?;
         assert_eq!(view.draft, "draft 文");
-        assert!(app.runtime.history(app.id, None, 1)?.is_empty());
+        assert!(app.snapshot.page.items.is_empty());
         Ok(())
     }
 
@@ -480,12 +514,12 @@ mod tests {
         assert_eq!(view.draft, "x");
         let quit = Event::Key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
         assert!(view.input(&mut app, quit.clone()).is_err());
-        assert!(app.runtime.draft(app.id)?.is_empty());
+        assert!(app.snapshot.draft.is_empty());
         db.execute_batch("ROLLBACK").unwrap();
         assert!(view.input(&mut app, quit)?);
         drop(app);
         let reopened = App::open(dir.path())?;
-        assert_eq!(reopened.runtime.draft(reopened.id)?, "x");
+        assert_eq!(reopened.snapshot.draft, "x");
         Ok(())
     }
 }

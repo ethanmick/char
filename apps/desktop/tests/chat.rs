@@ -19,14 +19,15 @@ impl Client {
         if runtime.capabilities(char_scripted::ID).is_err() {
             runtime.register(char_scripted::Scripted)?;
         }
-        let (client, first, driver) = char_host::connect(
-            runtime,
-            char_scripted::ID.into(),
-            folder.into(),
-            Duration::from_millis(4),
-            char_host::name,
-        )?;
-        let chat = Chat::attach(client, folder.into(), first);
+        let cfg = char_host::Config {
+            default_harness: char_scripted::ID.into(),
+            tick_ms: 4,
+            ..Default::default()
+        };
+        let local = char_host::embed(home, folder, runtime, cfg, false)?;
+        let (routes, catalog, snapshot, driver) =
+            char_host::workspace(local, folder, Default::default())?;
+        let chat = Chat::attach(routes, catalog, snapshot);
         let (tx, events) = mpsc::channel();
         let worker = thread::spawn(move || {
             driver(Box::new(move |event| {
@@ -74,11 +75,11 @@ fn sessions_keep_their_folder_drafts_and_approvals_when_switching() -> Result<()
     client.chat.new_chat(b.path().into());
     client.until(|c| c.selected != Some(first));
     let second = client.chat.selected.unwrap();
-    assert_eq!(client.chat.folder, b.path());
+    assert_eq!(client.chat.folder, b.path().canonicalize().unwrap());
     client.chat.edit("draft in B".into());
     client.chat.select(first);
     client.until(|c| c.selected == Some(first));
-    assert_eq!(client.chat.folder, a.path());
+    assert_eq!(client.chat.folder, a.path().canonicalize().unwrap());
     assert_eq!(client.chat.items.last().unwrap().kind, Kind::Approval);
     client.chat.decide(false);
     client.until(|c| !c.current().unwrap().busy());
@@ -117,5 +118,106 @@ fn work_continues_offscreen_and_does_not_leak_into_the_active_chat() -> Result<(
     client.until(|c| !c.pending && !c.current().unwrap().busy());
     assert_eq!(client.chat.items.last().unwrap().text, "Stopped");
     client.close();
+    Ok(())
+}
+
+#[test]
+fn routing_survives_a_host_restart_and_keeps_equal_ids_separate() -> Result<()> {
+    use char_client::directory::{Connector, Directory, Host};
+    use std::sync::Arc;
+
+    struct Socket(std::path::PathBuf);
+    impl Connector for Socket {
+        fn connect(&self, _: &Host) -> Result<char_client::Client> {
+            char_host::attach(&self.0)
+        }
+    }
+    fn launch(home: &Path) -> Result<char_host::Owner> {
+        let (mut runtime, _) = char_host::open(home)?;
+        if runtime.capabilities(char_scripted::ID).is_err() {
+            runtime.register(char_scripted::Scripted)?;
+        }
+        let config = char_host::Config {
+            default_harness: char_scripted::ID.into(),
+            tick_ms: 3,
+            ..Default::default()
+        };
+        char_host::Owner::start(runtime, &config, &[home.into()])
+    }
+    let laptop = tempfile::tempdir().unwrap();
+    let mini = tempfile::tempdir().unwrap();
+    let local = launch(laptop.path())?;
+    let remote = launch(mini.path())?;
+    let listener = remote.share(mini.path())?;
+    let first = local.handle.attach()?;
+    let catalog = first.catalog()?;
+    let host = Host {
+        name: "Mini".into(),
+        runtime: remote.handle.attach()?.runtime,
+        connector: "fixture".into(),
+        destination: String::new(),
+        executable: String::new(),
+        profile: None,
+    };
+    let runtime = host.runtime;
+    let (routes, driver) = char_client::routes::route(
+        first,
+        true,
+        Directory(vec![host]),
+        Arc::new(Socket(mini.path().into())),
+        None,
+        || panic!("local host remained live"),
+    );
+    let chat = Chat::attach(routes, catalog, None);
+    let (tx, events) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        driver(Box::new(move |event| {
+            let _ = tx.send(event);
+        }))
+    });
+    let mut c = Client {
+        chat,
+        events,
+        worker,
+    };
+    c.until(|chat| chat.hosts[1].online);
+    assert!(c.chat.threads.is_empty());
+    c.chat.create(c.chat.hosts[0].workspaces[0].id);
+    c.until(|chat| chat.current().is_some());
+    let local_id = c.chat.selected.unwrap();
+    c.chat.create(c.chat.hosts[1].workspaces[0].id);
+    c.until(|chat| chat.selected != Some(local_id));
+    let remote_id = c.chat.selected.unwrap();
+    assert_ne!(local_id, remote_id);
+    assert_eq!(local_id.session, remote_id.session);
+    c.chat.edit("perm".into());
+    c.chat.edit("permission".into());
+    c.chat.send();
+    c.until(|chat| chat.current().unwrap().session.activity == Activity::AwaitingApproval);
+    drop(listener);
+    drop(remote);
+    while c.chat.hosts[1].online {
+        c.chat
+            .apply(c.events.recv_timeout(Duration::from_secs(3)).unwrap());
+    }
+    assert!(!c.chat.online());
+    c.chat.decide(true);
+    assert!(!c.chat.pending);
+    assert_eq!(c.chat.items.last().unwrap().kind, Kind::Approval);
+    c.chat.select(local_id);
+    c.until(|chat| chat.selected == Some(local_id));
+    assert!(c.chat.items.is_empty());
+    let remote = launch(mini.path())?;
+    let _listener = remote.share(mini.path())?;
+    c.chat.retry(runtime);
+    c.until(|chat| chat.hosts[1].online);
+    c.chat.select(remote_id);
+    c.until(|chat| chat.selected == Some(remote_id));
+    assert_eq!(
+        c.chat.current().unwrap().session.activity,
+        Activity::Interrupted
+    );
+    assert!(!c.chat.items.iter().any(|item| item.kind == Kind::Decision));
+    c.close();
     Ok(())
 }

@@ -23,9 +23,8 @@ test: ## Run all offline tests, including headless UI tests
 test-ui: ## Run just the headless desktop tests
 	cargo test --locked -p char-desktop --features scripted --test ui
 
-remote:
-	@echo "The remote session service hasn't been implemented yet." >&2
-	@exit 1
+remote: ## Run the foreground application server
+	cargo run --locked -p char -- serve
 
 help: ## List available commands
 	@awk -F ': ## ' '/^[a-z-]+: ## / { printf "  make %-10s %s\n", $$1, $$2 }' Makefile

@@ -66,3 +66,52 @@ fn enter_sends_a_message_and_renders_the_reply() {
     assert_eq!(transcript, ["Hello", "Reply 1 · You said “Hello”"]);
     assert!(ui.iter().any(|e| e["key"] == "input" && e["text"] == ""));
 }
+
+#[test]
+fn dismissing_and_reopening_the_compact_picker_distinguishes_sibling_checkouts() {
+    let home = tempfile::tempdir().unwrap();
+    let work = home.path().join("work/char");
+    let personal = home.path().join("personal/char");
+    fs::create_dir_all(&work).unwrap();
+    fs::create_dir_all(&personal).unwrap();
+    fs::write(
+        home.path().join("config.json"),
+        json!({"share":true,"workspaces":[work,personal],"default_harness":char_scripted::ID})
+            .to_string(),
+    )
+    .unwrap();
+    let script = home.path().join("script.json");
+    let tree = home.path().join("tree.json");
+    fs::write(
+        &script,
+        json!([
+            {"t":0.15,"type":"tap","key":"new-compact"},
+            {"t":0.42,"type":"tap","x":450,"y":230},
+            {"t":0.7,"type":"tap","key":"new-compact"}
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_char-desktop"))
+        .env("CHAR_HOME", home.path())
+        .env("CHAR_WORKSPACE", work)
+        .arg("--script")
+        .arg(script)
+        .arg("--tree")
+        .arg(&tree)
+        .args(["--size", "580x440", "--realtime", "--at", "1.2"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let tree: Value = serde_json::from_slice(&fs::read(tree).unwrap()).unwrap();
+    for expected in ["Choose a workspace", "personal/char", "work/char"] {
+        assert!(
+            tree["elements"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|el| el["text"] == expected),
+            "{expected}"
+        );
+    }
+}
