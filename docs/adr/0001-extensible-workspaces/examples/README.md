@@ -11,7 +11,7 @@ These examples describe the target public contract. Names such as `@host/ui` and
 | Add a button, decorate a row, group by ticket or wrap a component | [Composition](composition.md) |
 | Use hooks, saved preferences, SQL and shared native views | [JavaScript, JSX and TSX](react.md) |
 | Switch between cloud and local speech recognition | [Dictation provider](dictation.md) |
-| Connect sessions to providers and route a result | [Sessions and handoffs](sessions.md) |
+| Discover a harness session and route a result | [Sessions and handoffs](sessions.md) |
 | Build an independently installed Rust workspace | [Native executable](native.md) |
 | Render a custom scene beside a chat | [Shared graphics surface](surface.md) |
 
@@ -21,7 +21,7 @@ A publisher supplies a manifest and the files it references. This example regist
 
 ```json
 {
-  "id": "@team/review",
+  "id": "org.example.team.review",
   "version": "1.0.0",
   "requires": { "hostApi": "^1.0" },
   "entries": [
@@ -36,7 +36,7 @@ A publisher supplies a manifest and the files it references. This example regist
 }
 ```
 
-The manifest declares local contribution IDs. For example, the host registers `workspace` as `@team/review#workspace`. Entry IDs identify implementation files within the package.
+The manifest declares local contribution IDs. For example, the host registers `workspace` as `org.example.team.review#workspace`. Entry IDs identify implementation files within the package.
 
 The host checks compatibility, identity, file integrity and requested grants. It resolves the slot before loading the entry. A React entry exports a root component. A command entry exports its handler. A service that registers contributions at runtime exports an activation function. Both receive scoped host interfaces. Registrations belong to that activation and are disposed together. Native and surface entries identify executables for supported platforms.
 

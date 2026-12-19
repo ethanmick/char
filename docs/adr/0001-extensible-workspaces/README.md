@@ -6,6 +6,8 @@
 | Date | 2026-12-17 |
 | Scope | Desktop host, first-party features, third-party extensions and team distributions |
 
+This record describes the extension system we want to ship. [ADR 0002](../0002-char-runtime/README.md) defines the runtime it builds on, the first usable application and the order of implementation.
+
 ## Decision
 
 **Ship a complete, opinionated application as a default profile of plugins on a small Rust host.** The host owns correctness, performance and trust. Plugins decide how people organize work, which services they use and how they interact with them. A person can change a single control, replace a service or install an entire workspace in the signed application they already use.
@@ -108,22 +110,20 @@ See [one plugin across multiple surfaces](examples/composition.md) and [the dict
 
 ### Plugin and contribution IDs
 
-Use `@publisher/plugin` for a package and `@publisher/plugin#local.id` for a contribution. For example, `@acme/assistant#chat.new` and `@studio/review#chat.new` are different commands. Both may display **New Chat**. Show the owning plugin alongside ambiguous labels in the palette.
+Use the [package and contribution identities in ADR 0002](../0002-char-runtime/README.md#configuration-and-identity). For example, `com.acme.assistant#chat.new` and `com.studio.review#chat.new` are different commands. Both may display **New Chat**. Show the owning plugin alongside ambiguous labels in the palette.
 
 - Use lowercase letters, digits and hyphens for each name segment. Dots separate segments inside a local ID. Keep versions, display names and translations separate from identity.
 - Authors declare local IDs once. The host qualifies them using the registering package's identity. A short reference such as `chat.new` resolves only within that package. Use fully qualified IDs across packages and in saved profiles, links and protocol messages. Never search for a matching suffix.
 - Host slots such as `navigation.rail` are shared API names. Plugin-defined slots follow the same qualification rule as other contributions. Bind published namespaces to verified publisher identities. Give unpublished plugins a persistent local namespace so development needs no registry account.
 - Reject duplicate local IDs within a package and unauthorized claims to an existing package ID. Keep IDs stable across upgrades. A rename requires an explicit migration. Resolve competing shortcuts through user preferences and expose unresolved conflicts in settings.
 
-### Sessions, providers and orchestration
+### Session organization and orchestration
 
-A session has a stable host ID. Its provider owns the opaque remote handle, execution context and resume semantics. The host indexes permitted metadata and stores drafts, display history and relationships according to retention policy. A session can originate locally, be discovered from a provider, or represent remote work. Providers advertise support for discovery, resume, streaming, steering, interruption, attachments and approvals. Controls reflect those capabilities.
-
-The same session can appear in Activity, a project tree, a ticket and a review. Organizing it does not copy messages, transfer credentials or share model context. Validate parent relationships and reject cycles. Forking context is an explicit, separately authorized operation. Switching providers on an established session preserves the original and opens a new session unless an explicit migration is supported.
+Plugins organize the [sessions defined in ADR 0002](../0002-char-runtime/README.md#sessions). The same session can appear in Activity, a project tree, a ticket and a review. Organizing it does not copy messages, transfer credentials or share model context. Validate parent relationships and reject cycles. Forking context is an explicit, separately authorized operation.
 
 Expose stable session links, scoped events, addressed messages and durable shared boards. Orchestration plugins define delegation, routing, fan-out and coordination policies. The host enforces consent, provenance, delivery IDs, cancellation and execution limits. Carry only the payload authorized for the destination. A handoff cannot silently overwrite an unsent draft or inherit another agent's private context. [Session and routing example](examples/sessions.md)
 
-Plugins can provide agent adapters, Model Context Protocol (MCP) servers and MCP Apps. A tool can present an interactive result inside a bounded region. A workspace extension registers persistent application behavior such as navigation or commands. Each requires its own grants. Displaying a tool result confers no right to rearrange the application.
+Plugins can provide harness adapters, Model Context Protocol (MCP) servers and MCP Apps. A tool can present an interactive result inside a bounded region. A workspace extension registers persistent application behavior such as navigation or commands. Each requires its own grants. Displaying a tool result confers no right to rearrange the application.
 
 ### State and storage
 
@@ -135,7 +135,7 @@ Plugins can provide agent adapters, Model Context Protocol (MCP) servers and MCP
 | Shared application | Typed host services | Session references, relationships, commands and capabilities |
 | Native worker | Worker-managed data | Local models, caches and indexes with explicit lifecycle and access rules |
 
-Keep render functions free of writes. For host-managed storage, group a synchronous action's writes into a transaction. Validate the resulting view before committing. Roll back failed actions and provide a recovery path. External effects require their own acknowledgment and retry semantics. Undoing a layout change cannot unsend a message or reverse a schema migration.
+Keep render functions free of writes. Group a synchronous plugin action's private storage changes into a transaction. Roll back failed actions and provide a recovery path. External effects require their own acknowledgment and retry semantics. Undoing a layout change cannot unsend a message or reverse a schema migration.
 
 Provide versioned, scoped APIs through an injected context and typed hooks. Network, files, clocks, processes, notifications and agent execution are explicit capabilities. Long-running operations are asynchronous and cancellable. A plugin should be able to render from a fixture and test its actions with simulated service responses. [State and SQL examples](examples/react.md)
 
@@ -176,7 +176,7 @@ The agent can create a local override without editing the signed bundle or obtai
 
 Each package declares identity, version, required API range, entry points, contributions, activation triggers, permissions and storage version. Use one machine-readable contract to produce reference documentation, schemas, typed bindings, protocol fixtures and the agent's description of the installed application. Negotiate capabilities before activation. Keep compatible changes additive and ship migrations or clear incompatibility diagnostics for breaking changes.
 
-Discover contributions from metadata and activate expensive workers on demand. Scope instances to the application, window, workspace or session as declared. On unload, withdraw contributions and cancel subscriptions, timers and outstanding requests. Ignore responses from replaced instances. Preserve drafts, selection, approvals and unrelated in-flight work across UI reloads. Drain or explicitly interrupt active provider work before replacing its owner.
+Discover contributions from metadata and activate expensive workers on demand. Scope instances to the application, window, workspace or session as declared. On unload, withdraw contributions and release instance listeners, timers and outstanding requests. Durable subscriptions belong to the runtime. Pause delivery when a required plugin is unavailable. Ignore responses from replaced instances. Preserve drafts, selection, approvals and unrelated in-flight work across UI reloads. Drain or explicitly interrupt active harness or service work before replacing its owner.
 
 Ship bundled defaults as signed resources. Install user packages and development overrides separately from the immutable host. Verify provenance and integrity, stage upgrades, retain a last-known-good version and support rollback. Keep a host-owned safe mode, plugin manager, stop action and recovery shell reachable without any optional plugin.
 
@@ -186,7 +186,7 @@ Contain slow or failed plugins with deadlines, cancellation, resource budgets an
 
 ### Performance contract
 
-Run extension code out of process. Use versioned JSON-RPC over standard input and output for local commands and events. Keep diagnostics on a separate stream. A long-lived worker can retain callbacks and subscriptions. A one-shot worker can answer a bounded request. Native programs depend on the protocol, so they can use their own toolchain and libraries without linking to the host's Rust types.
+Run independently installed executable extensions and script workers out of process. Use versioned JSON-RPC over standard input and output for their local commands and events. Keep diagnostics on a separate stream. A long-lived worker can retain callbacks and subscriptions. A one-shot worker can answer a bounded request. Native programs depend on the protocol, so they can use their own toolchain and libraries without linking to the host's Rust types.
 
 | Traffic | Transport and rules |
 | --- | --- |

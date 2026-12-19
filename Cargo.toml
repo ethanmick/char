@@ -1,0 +1,22 @@
+[workspace]
+members = ["apps/cli", "crates/*", "plugins/harnesses/*"]
+default-members = ["apps/cli"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+
+[workspace.dependencies]
+char-api = { path = "crates/api" }
+char-core = { path = "crates/core" }
+char-storage-sqlite = { path = "crates/storage-sqlite" }
+char-scripted = { path = "plugins/harnesses/scripted" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"

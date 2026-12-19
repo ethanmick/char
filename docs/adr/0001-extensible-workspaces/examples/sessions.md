@@ -2,21 +2,7 @@
 
 [Architecture decision](../README.md) · [All examples](README.md)
 
-An agent adapter registers a provider at activation. The host launches a trusted worker, negotiates a protocol version, and requests provider capabilities. A provider can report an existing remote session without giving the host its private context.
-
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 1,
-  "result": {
-    "provider": "@team/build#provider",
-    "capabilities": ["session.list", "session.resume", "turn.start", "turn.cancel"],
-    "sessions": [{ "remote": "run-92", "title": "Reproduce the build failure" }]
-  }
-}
-```
-
-The host maps the provider, account scope and opaque handle to a stable local ID such as `s-17`. That ID can be referenced by a link, a ticket or the active selection. A second provider can use the same remote string without colliding. Missing providers leave authorized local history readable. Reinstalling the original provider can restore execution.
+A harness reports an existing session named **Reproduce the build failure** with handle `run-92`. The runtime resolves the [session binding](../../0002-char-runtime/README.md#sessions) to local ID `s-17`. A ticket, a link and the active selection all use `s-17`. Another account can have its own `run-92` without receiving this handoff.
 
 An orchestration plugin can send a user-approved summary to another session. The host checks destination access, disclosure scope, execution budget and the delivery ID before enqueueing it.
 

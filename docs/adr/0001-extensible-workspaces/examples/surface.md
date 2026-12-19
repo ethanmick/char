@@ -6,7 +6,7 @@ A graphics package can expose the same scene in a rail workspace and beside a co
 
 ```json
 {
-  "id": "@team/activity",
+  "id": "org.example.team.activity",
   "version": "1.0.0",
   "requires": { "hostApi": "^1.0" },
   "entries": [

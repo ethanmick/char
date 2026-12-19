@@ -1,0 +1,118 @@
+//! Values shared by the runtime, clients and plugins. No wire or storage format.
+use std::fmt;
+
+pub type SessionId = i64;
+pub type Result<T> = std::result::Result<T, Failure>;
+
+#[derive(Debug)]
+pub struct Failure {
+    pub message: &'static str,
+    pub site: &'static str,
+    pub condition: String,
+}
+
+impl Failure {
+    pub fn new(site: &'static str, message: &'static str, condition: impl ToString) -> Self {
+        Self {
+            site,
+            message,
+            condition: condition.to_string(),
+        }
+    }
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.message)
+    }
+}
+
+impl std::error::Error for Failure {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Activity {
+    Idle,
+    Running,
+    AwaitingApproval,
+    Interrupted,
+}
+
+#[derive(Debug, Clone)]
+pub struct Session {
+    pub id: SessionId,
+    pub title: String,
+    pub harness: String,
+    pub activity: Activity,
+    pub revision: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    User,
+    Assistant,
+    Steering,
+    Approval,
+    Decision,
+    Event,
+    Status,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Item {
+    pub id: i64,
+    pub kind: Kind,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Capabilities {
+    pub streaming: bool,
+    pub steering: bool,
+    pub cancellation: bool,
+    pub approvals: bool,
+    pub resume: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum Input {
+    Message(String),
+    Event {
+        source: String,
+        key: String,
+        text: String,
+    },
+}
+
+impl Input {
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Message(text) | Self::Event { text, .. } => text,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum Command {
+    SaveDraft(String),
+    Submit(Input),
+    Steer(String),
+    Decide(bool),
+    Stop,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Change {
+    DraftSaved,
+    Duplicate,
+    Added(Kind, String),
+    Delta(String),
+    Finished,
+}
+
+/// Changes are scoped to one session. A missed revision calls for a fresh snapshot.
+#[derive(Debug)]
+pub struct Update {
+    pub session: SessionId,
+    pub revision: i64,
+    pub change: Change,
+}

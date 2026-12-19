@@ -8,12 +8,12 @@ Save this patch at the user's chosen scope.
 
 ```json
 {
-  "hide": ["@core/dictation#button"],
+  "hide": ["org.example.core.dictation#button"],
   "place": [
     {
-      "id": "@team/tickets#attach",
+      "id": "org.example.team.tickets#attach",
       "slot": "composer.leading",
-      "after": "@core/composer#attachments"
+      "after": "org.example.core.composer#attachments"
     }
   ]
 }

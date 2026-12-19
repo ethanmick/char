@@ -4,11 +4,11 @@
 
 ## One plugin across multiple surfaces
 
-The `@acme/assistant` package owns a Chat workspace and one New Chat command. Three independently configurable contributions point to that command. A person can use ⌘K from any workspace, including before they first open Chat.
+The `com.acme.assistant` package owns a Chat workspace and one New Chat command. Three independently configurable contributions point to that command. A person can use ⌘K from any workspace, including before they first open Chat.
 
 ```json
 {
-  "id": "@acme/assistant",
+  "id": "com.acme.assistant",
   "version": "1.0.0",
   "requires": { "hostApi": "^1.0" },
   "entries": [
@@ -69,21 +69,21 @@ A different package can place the same command in its own context menu. It gives
 {
   "id": "new.from-review",
   "slot": "session.context-menu",
-  "command": "@acme/assistant#chat.new"
+  "command": "com.acme.assistant#chat.new"
 }
 ```
 
 To hide only the sidebar button, save this profile patch.
 
 ```json
-{ "hide": ["@acme/assistant#new.button"] }
+{ "hide": ["com.acme.assistant#new.button"] }
 ```
 
 **Verify** by opening ⌘K in another workspace. Choose New Chat and confirm one new session opens in Chat. Hide the sidebar button and repeat with the shortcut. Disable the package and verify the context menu placement becomes unavailable, even if a different plugin also has a command called `chat.new`.
 
 ## A first-party composer
 
-The bundled `@core/composer` package uses the same public components as a third party. The host keeps editing, submission, steering, approval and stop semantics in the native controls.
+The bundled `org.example.core.composer` package uses the same public components as a third party. Native controls handle editing and invoke application commands for submission, steering, approval and stop.
 
 ```jsx
 import React from "react";
@@ -120,7 +120,7 @@ export function activate(app) {
 
 ## A third-party button and sidebar decoration
 
-The `@team/tickets` package contributes both items. The ticket button invokes the plugin's registered command. That command opens the ticket chooser and asks the host to append the selected reference to the active draft. The icon uses provider metadata already supplied to the row.
+The `org.example.team.tickets` package contributes both items. The ticket button invokes the plugin's registered command. That command opens the ticket chooser and asks the host to append the selected reference to the active draft. The icon uses provider metadata already supplied to the row.
 
 ```jsx
 import React from "react";
@@ -132,7 +132,7 @@ function Badge({ session }) {
 
 export function activate(app) {
   app.contribute("composer.leading", {
-    id: "attach", after: "@core/composer#attachments", command: "tickets.choose"
+    id: "attach", after: "org.example.core.composer#attachments", command: "tickets.choose"
   });
   app.contribute("sidebar.session.leading", {
     id: "badges.provider", component: Badge

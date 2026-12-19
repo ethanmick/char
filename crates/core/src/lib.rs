@@ -1,0 +1,260 @@
+//! The host drives this single-writer runtime from a worker or its CLI event loop.
+use char_api::{
+    Activity, Capabilities, Change, Command, Failure, Input, Item, Kind, Result, Session,
+    SessionId, Update,
+};
+use std::collections::BTreeMap;
+
+/// An opaque harness checkpoint. Only the owning plugin interprets its contents.
+pub struct Archive {
+    pub format: String,
+    pub bytes: Vec<u8>,
+}
+
+pub enum Write<'a> {
+    Draft(&'a str),
+    Begin(&'a Input),
+    Record(Kind, &'a str),
+    Delta(&'a str),
+    Finish(Option<&'a Archive>),
+    Stop,
+}
+
+pub trait Storage {
+    fn create(&mut self, harness: &str, title: &str) -> Result<Session>;
+    fn sessions(&self) -> Result<Vec<Session>>;
+    fn session(&self, id: SessionId) -> Result<Session>;
+    fn draft(&self, id: SessionId) -> Result<String>;
+    fn history(&self, id: SessionId, before: Option<i64>, limit: usize) -> Result<Vec<Item>>;
+    fn archive(&self, id: SessionId) -> Result<Option<Archive>>;
+    fn delivered(&self, id: SessionId, source: &str, key: &str, text: &str) -> Result<bool>;
+    /// Atomically record the change, activity and new session revision.
+    fn write(&mut self, id: SessionId, activity: Activity, write: Write<'_>) -> Result<i64>;
+}
+
+pub trait Harness: Send {
+    fn id(&self) -> &'static str;
+    fn capabilities(&self) -> Capabilities;
+    /// Prepare a run without dispatching work until the first poll.
+    fn prepare(
+        &self,
+        session: SessionId,
+        input: &Input,
+        archive: Option<Archive>,
+    ) -> Result<Box<dyn Run>>;
+}
+
+pub enum Output {
+    Pending,
+    Text(String),
+    Approval(String),
+    Complete(Option<Archive>),
+}
+
+/// Each call must return promptly. A harness with blocking I/O owns its worker.
+pub trait Run: Send {
+    fn poll(&mut self) -> Output;
+    fn steer(&mut self, text: &str);
+    fn decide(&mut self, allowed: bool);
+    fn cancel(&mut self);
+}
+
+pub struct Runtime<S> {
+    store: S,
+    harnesses: BTreeMap<&'static str, Box<dyn Harness>>,
+    runs: BTreeMap<SessionId, Box<dyn Run>>,
+}
+
+fn invalid(condition: &str) -> Failure {
+    Failure::new(
+        "session.command",
+        "That action is unavailable. Check the session status or use /help.",
+        condition,
+    )
+}
+
+fn nonempty(text: &str) -> Result<()> {
+    if text.trim().is_empty() {
+        return Err(Failure::new(
+            "session.input",
+            "Enter some text first.",
+            "empty input",
+        ));
+    }
+    Ok(())
+}
+
+impl<S: Storage> Runtime<S> {
+    pub fn new(store: S) -> Self {
+        Self {
+            store,
+            harnesses: BTreeMap::new(),
+            runs: BTreeMap::new(),
+        }
+    }
+
+    pub fn register(&mut self, harness: impl Harness + 'static) -> Result<()> {
+        if self.harnesses.contains_key(harness.id()) {
+            return Err(invalid("duplicate harness registration"));
+        }
+        self.harnesses.insert(harness.id(), Box::new(harness));
+        Ok(())
+    }
+
+    fn harness(&self, name: &str) -> Result<&dyn Harness> {
+        self.harnesses.get(name).map(Box::as_ref).ok_or_else(|| Failure::new(
+            "harness.lookup", "This harness is unavailable. Restore the plugin or choose another for new sessions.", name))
+    }
+
+    pub fn capabilities(&self, name: &str) -> Result<Capabilities> {
+        Ok(self.harness(name)?.capabilities())
+    }
+
+    pub fn create(&mut self, harness: &str, title: &str) -> Result<Session> {
+        self.harness(harness)?;
+        nonempty(title)?;
+        self.store.create(harness, title)
+    }
+
+    pub fn sessions(&self) -> Result<Vec<Session>> {
+        self.store.sessions()
+    }
+    pub fn session(&self, id: SessionId) -> Result<Session> {
+        self.store.session(id)
+    }
+    pub fn draft(&self, id: SessionId) -> Result<String> {
+        self.store.draft(id)
+    }
+    pub fn history(&self, id: SessionId, before: Option<i64>, limit: usize) -> Result<Vec<Item>> {
+        self.store.history(id, before, limit.min(200))
+    }
+
+    pub fn dispatch(&mut self, id: SessionId, command: Command) -> Result<Update> {
+        let session = self.session(id)?;
+        let state = session.activity;
+        let (revision, change) = match command {
+            Command::SaveDraft(text) => (
+                self.store.write(id, state, Write::Draft(&text))?,
+                Change::DraftSaved,
+            ),
+            Command::Submit(input) => {
+                nonempty(input.text())?;
+                let kind = match &input {
+                    Input::Message(_) => Kind::User,
+                    Input::Event { source, key, text } => {
+                        nonempty(source)?;
+                        nonempty(key)?;
+                        if self.store.delivered(id, source, key, text)? {
+                            return Ok(Update {
+                                session: id,
+                                revision: session.revision,
+                                change: Change::Duplicate,
+                            });
+                        }
+                        Kind::Event
+                    }
+                };
+                if self.runs.contains_key(&id) {
+                    return Err(Failure::new(
+                        "session.busy",
+                        "Work is in progress. Steer it or stop it first.",
+                        "submit while active",
+                    ));
+                }
+                let harness = self.harness(&session.harness)?;
+                let archive = self.store.archive(id)?;
+                if archive.is_some() && !harness.capabilities().resume {
+                    return Err(invalid("resume unsupported"));
+                }
+                let run = harness.prepare(id, &input, archive)?;
+                let revision = self
+                    .store
+                    .write(id, Activity::Running, Write::Begin(&input))?;
+                self.runs.insert(id, run);
+                (revision, Change::Added(kind, input.text().to_owned()))
+            }
+            control => {
+                let caps = self.capabilities(&session.harness)?;
+                let run = self
+                    .runs
+                    .get_mut(&id)
+                    .ok_or_else(|| invalid("control requires active work"))?;
+                match control {
+                    Command::Steer(text) if caps.steering => {
+                        nonempty(&text)?;
+                        let rev =
+                            self.store
+                                .write(id, state, Write::Record(Kind::Steering, &text))?;
+                        run.steer(&text);
+                        (rev, Change::Added(Kind::Steering, text))
+                    }
+                    Command::Decide(yes)
+                        if caps.approvals && state == Activity::AwaitingApproval =>
+                    {
+                        let text = if yes { "Allowed" } else { "Denied" };
+                        let rev = self.store.write(
+                            id,
+                            Activity::Running,
+                            Write::Record(Kind::Decision, text),
+                        )?;
+                        run.decide(yes);
+                        (rev, Change::Added(Kind::Decision, text.into()))
+                    }
+                    Command::Stop if caps.cancellation => {
+                        run.cancel();
+                        self.runs.remove(&id);
+                        let rev = self.store.write(id, Activity::Idle, Write::Stop)?;
+                        (rev, Change::Added(Kind::Status, "Stopped".into()))
+                    }
+                    _ => return Err(invalid("unsupported control or no pending request")),
+                }
+            }
+        };
+        Ok(Update {
+            session: id,
+            revision,
+            change,
+        })
+    }
+
+    /// Advance each active session once, including sessions without a visible client.
+    pub fn tick(&mut self) -> Result<Vec<Update>> {
+        let mut updates = vec![];
+        let mut finished = vec![];
+        for (&id, run) in &mut self.runs {
+            let (revision, change) = match run.poll() {
+                Output::Pending => continue,
+                Output::Text(delta) => {
+                    let rev = self
+                        .store
+                        .write(id, Activity::Running, Write::Delta(&delta))?;
+                    (rev, Change::Delta(delta))
+                }
+                Output::Approval(prompt) => {
+                    let rev = self.store.write(
+                        id,
+                        Activity::AwaitingApproval,
+                        Write::Record(Kind::Approval, &prompt),
+                    )?;
+                    (rev, Change::Added(Kind::Approval, prompt))
+                }
+                Output::Complete(archive) => {
+                    let rev =
+                        self.store
+                            .write(id, Activity::Idle, Write::Finish(archive.as_ref()))?;
+                    finished.push(id);
+                    (rev, Change::Finished)
+                }
+            };
+            updates.push(Update {
+                session: id,
+                revision,
+                change,
+            });
+        }
+        for id in finished {
+            self.runs.remove(&id);
+        }
+        Ok(updates)
+    }
+}

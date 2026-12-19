@@ -1,0 +1,17 @@
+[package]
+name = "char-storage-sqlite"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+char-api.workspace = true
+char-core.workspace = true
+rusqlite = { version = "0.44", features = ["bundled"] }
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -67,7 +67,7 @@ Copy the compiled executable to bin/counter in a package with this manifest. Sig
 
 ```json
 {
-  "id": "@team/counter",
+  "id": "org.example.team.counter",
   "version": "1.0.0",
   "requires": { "hostApi": "^1.0" },
   "entries": [
