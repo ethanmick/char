@@ -249,7 +249,8 @@ impl Window {
             Key::Command('o') => self.folder(tx),
             Key::Command('b') => self.toggle(tx),
             Key::Command('f') => {
-                self.sidebar.finding = self.choosing;
+                // Repeated ⌘F must keep the temporary editor until SearchInput mounts.
+                self.sidebar.finding |= self.choosing;
                 self.choosing = false;
                 self.hidden = false;
                 self.drawer = self.narrow.get();
