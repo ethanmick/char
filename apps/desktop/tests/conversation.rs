@@ -5,8 +5,8 @@ use serde_json::{Value, json};
 use std::{fs, process::Command};
 
 fn render(profile: &str, input: &str, extra: Vec<Value>) -> Vec<Value> {
-    // The native disclosures and focus transitions share the GPU. Match
-    // the real-time window isolation used by comparison.rs and ui.rs.
+    // Like the other desktop suites, keep real-time input on one GPU window
+    // and wait for the mounted composer before entering the harness command.
     static RENDER: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _frame = RENDER.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();

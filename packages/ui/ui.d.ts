@@ -4,7 +4,6 @@ declare module "@char/ui" {
     id: string;
     name: string;
     online: boolean;
-    workspaces?: readonly { id: string; name: string }[];
     state: "online" | "stopped" | "offline" | "connecting";
   }>;
   export type Session = Readonly<{
@@ -26,8 +25,6 @@ declare module "@char/ui" {
     sessions: readonly Session[];
     query: string;
     multi: boolean;
-    choosing: boolean;
-    browsing?: string | null;
   }>;
   export type Tone = "ink" | "muted" | "accent" | "raised" | "soft" | "rail" | "paper" | "line";
   export type Style = {
@@ -52,7 +49,7 @@ declare module "@char/ui" {
   }>;
   export interface Commands {
     new: undefined; clear: undefined;
-    select: string; retry: string; details: string; workspace: string; browse: string;
+    select: string; retry: string; details: string;
   }
   export type CommandId = keyof Commands | `${string}#${string}`;
   type Command = {
@@ -73,11 +70,8 @@ declare module "@char/ui" {
   export function useSelected(id: string): boolean;
   export function useSidebar(): SidebarProps;
   export const SearchInput: ComponentType, NewChat: ComponentType,
-    SearchField: ComponentType, WorkspacePicker: ComponentType, Heading: ComponentType, Footer: ComponentType;
+    SearchField: ComponentType, Heading: ComponentType, Footer: ComponentType;
   export const HostRow: ComponentType<{ host: Host }>;
-  export const WorkspaceRow: ComponentType<{host: Host; workspace: {id:string;name:string}}>;
-  export const BrowseButton: ComponentType<{host: Host; local:boolean}>;
-  export const FolderBrowser: ComponentType;
   type Accessory = ComponentType<{ session: Session }>;
   export const SessionTitle: ComponentType<{ session: Session; grow?: number }>, SessionStatus: Accessory;
   export type SessionRowProps = {
@@ -103,8 +97,7 @@ declare module "@char/ui" {
   export const SessionList: ComponentType<Partial<SidebarProps> & Organization>;
   export type SidebarParts = Partial<{
     NewChat: typeof NewChat; SearchField: typeof SearchField;
-    WorkspaceRow: typeof WorkspaceRow; BrowseButton: typeof BrowseButton;
-    WorkspacePicker: typeof WorkspacePicker; Heading: typeof Heading; Footer: typeof Footer; HostRow: typeof HostRow;
+    Heading: typeof Heading; Footer: typeof Footer; HostRow: typeof HostRow;
     GroupHeader: typeof GroupHeader; SessionList: ComponentType<SidebarProps & Organization>; SessionRow: typeof SessionRow; Leading: Accessory; Trailing: Accessory;
   }>;
   export const ChatSidebar: ComponentType<SidebarProps & Organization>;

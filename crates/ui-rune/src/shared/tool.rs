@@ -1,5 +1,18 @@
 use super::*;
-use char_api::ToolActivity;
+use char_api::{Item, ToolAction, ToolActivity, ToolPhase};
+use std::collections::HashSet;
+
+pub(crate) fn finished_calls<'a>(
+    items: impl Iterator<Item = &'a Item>,
+) -> HashSet<(Option<i64>, &'a str)> {
+    items
+        .filter_map(|item| {
+            let tool = item.info.tool.as_deref()?;
+            (tool.phase != ToolPhase::Running && !tool.call_id.is_empty())
+                .then_some((item.info.turn, tool.call_id.as_str()))
+        })
+        .collect()
+}
 
 fn identity(item: &Item) -> String {
     if let (Some(turn), Some(tool)) = (item.info.turn, &item.info.tool)
@@ -79,45 +92,57 @@ fn input(tool: &ToolActivity) -> String {
 
 // A running call and its terminal event have different item IDs. The session,
 // turn and harness call ID identify the same disclosure across both events.
-impl Window {
-    pub(crate) fn apply_chat_event(&mut self, event: char_chat::Event) {
+#[derive(Default)]
+pub struct Disclosures {
+    pub(crate) expanded: HashSet<String>,
+    pub(crate) revision: u64,
+}
+impl Disclosures {
+    pub fn apply(&mut self, chat: &mut Chat, event: char_chat::Event) {
         let opening = match &event {
             char_chat::Event::Open(id, _) => Some(*id),
             _ => None,
         };
         let loaded = matches!(event, char_chat::Event::ToolDetails(..));
-        let count = self.chat.items.len();
-        self.chat.apply(event);
-        if opening.is_some() && opening == self.chat.selected {
+        let count = chat.items.len();
+        chat.apply(event);
+        if opening.is_some() && opening == chat.selected {
             // A fresh snapshot contains previews, even when a bound pane
             // reconnects to the same session. Reopen details on demand.
             self.expanded.clear();
-            self.disclosure_revision += 1;
+            self.revision += 1;
         } else if loaded {
-            self.disclosure_revision += 1;
-        } else if self.chat.items.len() == count + 1
-            && let (Some(item), Some(session)) = (self.chat.items.last(), self.chat.selected)
+            self.revision += 1;
+        } else if chat.items.len() == count + 1
+            && let (Some(item), Some(session)) = (chat.items.last(), chat.selected)
             && let Some(id) = item.info.tool.as_ref().and_then(|tool| tool.details)
             && self
                 .expanded
                 .contains(&format!("{session}/{}", identity(item)))
         {
-            self.chat.load_tool(id);
+            chat.load_tool(id);
         }
     }
 }
 
-impl Row<'_> {
-    pub(super) fn tool_row(&self, item: &Item) -> El {
+pub(crate) struct ToolRow<'a> {
+    pub theme: &'a Theme,
+    pub chat: &'a Chat,
+    pub disclosures: &'a Disclosures,
+    // The phone has a single touch transcript. Desktop panes scope their own controls.
+    pub pane: Option<&'a str>,
+    pub retained_start: bool,
+}
+impl ToolRow<'_> {
+    pub(crate) fn render<W: Conversation>(&self, item: &Item) -> El {
         let t = self.theme;
         let tool = item.info.tool.as_deref();
         let (kind, summary, phase) = if let Some(tool) = tool {
             let (kind, summary) = fields(tool);
-            let active = self.window.chat.current().is_some_and(|thread| {
+            let active = self.chat.current().is_some_and(|thread| {
                 item.info.turn.is_some() && thread.session.guard.run == item.info.turn
             });
-            let phase = if tool.phase == ToolPhase::Running && !active && !self.entry.retained_start
-            {
+            let phase = if tool.phase == ToolPhase::Running && !active && !self.retained_start {
                 ToolPhase::Interrupted
             } else {
                 tool.phase
@@ -142,7 +167,7 @@ impl Row<'_> {
         let (status, mark) = match phase {
             // With rollup disabled the start is a historical event. Its
             // terminal sibling owns the outcome and the live disclosure.
-            Some(ToolPhase::Running) if self.entry.retained_start => {
+            Some(ToolPhase::Running) if self.retained_start => {
                 ("Started", icon(&g::CLOCK, 15.).color(t.muted))
             }
             Some(ToolPhase::Running) => (
@@ -157,25 +182,28 @@ impl Row<'_> {
             Some(ToolPhase::Interrupted) => ("Interrupted", icon(&g::WARNING, 15.).color(t.accent)),
             None => ("Recorded", icon(&TERMINAL, 15.).color(t.muted)),
         };
-        let session = self.session;
-        let pane = self.window.pane_id.clone();
-        let disclosure = if self.entry.retained_start {
+        let session = self.chat.selected;
+        let touch = self.pane.is_none();
+        let pane = self.pane.unwrap_or_default().to_owned();
+        let disclosure = if self.retained_start {
             format!("tool-start-{}", item.id)
         } else {
             identity(item)
         };
         let handle = format!("{}/{disclosure}", session.unwrap_or_default());
-        let open = self.window.expanded.contains(&handle);
+        let open = self.disclosures.expanded.contains(&handle);
         let details = tool.and_then(|tool| tool.details);
         let kind = one_line(kind);
         let summary = one_line(summary);
         let action = if open { "Collapse" } else { "Expand" };
         let key = scoped_key(&format!("tool-{}", item.id), &pane);
+        let item_id = item.id;
+        let details_key = scoped_key(&format!("details-{}", item.id), &pane);
         let button = t
             .button(key, format!("{action} · {status} · {kind} · {summary}"))
             .w_full()
             .px(6.)
-            .h(28.)
+            .h(if touch { 44. } else { 28. })
             .child(mark.help(status))
             .child(
                 col()
@@ -191,7 +219,7 @@ impl Row<'_> {
                     ),
             )
             .child(
-                label(summary, 13., 450., t.muted)
+                label(summary, if touch { 14. } else { 13. }, 450., t.muted)
                     .truncate()
                     .grow(1.)
                     .min_w(0.),
@@ -207,17 +235,26 @@ impl Row<'_> {
                 )
                 .color(t.muted),
             )
-            .on_press(move |root: &mut Window| {
-                if let Some(w) = root.pane_mut(&pane)
-                    && w.chat.selected == session
+            .on_press(move |root: &mut W, tx: &mut Tx| {
+                if let Some((chat, disclosures)) = root.disclosures(&pane)
+                    && chat.selected == session
                 {
-                    if !w.expanded.remove(&handle) {
-                        w.expanded.insert(handle.clone());
+                    if touch {
+                        // iOS can cache accessibility frames mid-animation, leaving
+                        // the next button's activation point inside this result.
+                        tx.instant();
+                    }
+                    if !disclosures.expanded.remove(&handle) {
+                        disclosures.expanded.insert(handle.clone());
+                        if touch {
+                            // Keep the header reachable when a tall result moves the bottom edge.
+                            tx.scroll_into_view(format!("item-{item_id}"));
+                        }
                         if let Some(id) = details {
-                            w.chat.load_tool(id);
+                            chat.load_tool(id);
                         }
                     }
-                    w.disclosure_revision += 1;
+                    disclosures.revision += 1;
                 }
             });
         // Keep the button at the same path while toggling so keyboard focus stays put.
@@ -256,10 +293,7 @@ impl Row<'_> {
             panel = panel.child(body(item.text.clone()));
         }
         let viewport = col()
-            .key(scoped_key(
-                &format!("details-{}", item.id),
-                &self.window.pane_id,
-            ))
+            .key(details_key)
             .w_full()
             .max_h(260.)
             .scroll(ScrollSpec::default())

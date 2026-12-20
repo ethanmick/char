@@ -40,6 +40,10 @@ struct Window {
     query: TextEdit,
 }
 impl Conversation for Window {
+    fn disclosures(&mut self, _: &str) -> Option<(&mut Chat, &mut Disclosures)> {
+        let phone = self.phone.as_mut()?;
+        Some((&mut phone.chat, &mut phone.disclosures))
+    }
     fn chat(&mut self) -> &mut Chat {
         self.phone
             .as_mut()
@@ -420,7 +424,8 @@ fn library(p: &Phone, t: &Theme, new: bool, split: bool) -> El {
     }
     list
 }
-fn conversation(w: &Window, chat: &Chat, t: &Theme, width: f32, typing: bool) -> El {
+fn conversation(w: &Window, phone: &Phone, t: &Theme, width: f32, typing: bool) -> El {
+    let chat = &phone.chat;
     let Some(th) = chat.current() else {
         return el();
     };
@@ -437,7 +442,13 @@ fn conversation(w: &Window, chat: &Chat, t: &Theme, width: f32, typing: bool) ->
                 .child(label("What should we work on?", 21., 590., t.ink).wrap_anywhere()),
         );
     } else {
-        page = page.child(transcript::<Window>(chat, w.copied, t, width));
+        page = page.child(transcript::<Window>(
+            chat,
+            &phone.disclosures,
+            w.copied,
+            t,
+            width,
+        ));
     }
     page = page.child(notice::<Window>(chat, w.details, t));
     if !chat.online() {
@@ -655,7 +666,7 @@ fn render(w: &Window, cx: &mut Cx<Window>) -> El {
         Screen::Chats => root.child(chats(p, t, false)),
         Screen::New => root.child(library(p, t, true, split)),
         Screen::Pair => root.child(pairing(w, t)),
-        Screen::Thread => root.child(conversation(w, chat, t, width, cx.keyboard_inset() > 0.)),
+        Screen::Thread => root.child(conversation(w, p, t, width, cx.keyboard_inset() > 0.)),
         Screen::Manage => {
             let mut list = col().grow(1.).min_h(0.).scroll(ScrollSpec::default());
             for h in &chat.hosts {

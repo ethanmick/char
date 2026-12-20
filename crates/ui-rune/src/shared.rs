@@ -1,8 +1,12 @@
-use char_api::{Activity, Kind};
+mod tool;
+use char_api::{Activity, Kind, ToolPhase};
 use char_chat::Chat;
 use rune::{Color, Cursor, El, Icon, ScrollSpec, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit_core::{Kit, Markdown, MarkdownStyle, glyphs as g};
+pub use tool::Disclosures;
+pub(crate) use tool::{ToolRow, finished_calls};
 pub trait Conversation: 'static {
+    fn disclosures(&mut self, pane: &str) -> Option<(&mut Chat, &mut Disclosures)>;
     fn chat(&mut self) -> &mut Chat;
     fn scoped_chat(&mut self, key: &str) -> Option<&mut Chat> {
         if key.is_empty() {
@@ -131,7 +135,13 @@ pub fn spacer() -> El {
     el().grow(1.).min_w(0.)
 }
 
-pub fn transcript<W: Conversation>(chat: &Chat, copied: Option<i64>, t: &Theme, width: f32) -> El {
+pub fn transcript<W: Conversation>(
+    chat: &Chat,
+    disclosures: &Disclosures,
+    copied: Option<i64>,
+    t: &Theme,
+    width: f32,
+) -> El {
     let kit = Kit::neutral(t.dark);
     let style = MarkdownStyle::from_kit(&kit)
         .body_font(TextStyle::new(15., 400.).lh(23.))
@@ -152,6 +162,8 @@ pub fn transcript<W: Conversation>(chat: &Chat, copied: Option<i64>, t: &Theme, 
     let busy = chat
         .current()
         .is_some_and(|c| c.session.activity == Activity::Running);
+    let ended = finished_calls(chat.items.iter());
+    let mut tools = None;
     for (i, item) in chat.items.iter().enumerate() {
         let last = i + 1 == chat.items.len();
         let key = format!("item-{}", item.id);
@@ -209,17 +221,28 @@ pub fn transcript<W: Conversation>(chat: &Chat, copied: Option<i64>, t: &Theme, 
                             .selectable(true),
                     ),
             ),
-            Kind::Tool => row()
-                .gap(8.)
-                .center_y()
-                .child(icon(&TERMINAL, 15.).color(t.muted))
-                .child(
-                    label(&item.text, 12., 460., t.muted)
-                        .grow(1.)
-                        .min_w(0.)
-                        .wrap_anywhere()
-                        .selectable(true),
-                ),
+            Kind::Tool => {
+                if item.info.tool.as_ref().is_some_and(|tool| {
+                    tool.phase == ToolPhase::Running
+                        && ended.contains(&(item.info.turn, tool.call_id.as_str()))
+                }) {
+                    continue;
+                }
+                let row = ToolRow {
+                    theme: t,
+                    chat,
+                    disclosures,
+                    pane: None,
+                    retained_start: false,
+                }
+                .render::<W>(item);
+                // Keep the normal gap around messages, with adjacent 44 pt targets inside a run.
+                let stack = tools
+                    .take()
+                    .unwrap_or_else(|| col().key(format!("calls-{}", item.id)).w_full());
+                tools = Some(stack.child(row.key(key)));
+                continue;
+            }
             Kind::Approval
                 if last
                     && chat
@@ -233,7 +256,13 @@ pub fn transcript<W: Conversation>(chat: &Chat, copied: Option<i64>, t: &Theme, 
                 .wrap_anywhere()
                 .selectable(true),
         };
+        if let Some(stack) = tools.take() {
+            list = list.child(stack);
+        }
         list = list.child(body.key(key));
+    }
+    if let Some(stack) = tools {
+        list = list.child(stack);
     }
     if chat.online() && busy && !chat.items.last().is_some_and(|i| i.kind == Kind::Assistant) {
         list = list.child(
@@ -441,35 +470,6 @@ pub fn folder_list<W: Conversation>(chat: &Chat, t: &Theme) -> El {
     };
     let id = *runtime;
     let path = folders.path.clone();
-    let mut list = col()
-        .key(format!("folders-{id}-{}", path.display()))
-        .w_full()
-        .grow(1.)
-        .min_h(0.)
-        .scroll(ScrollSpec::default());
-    let entry = |key: String, name: &str, glyph: &'static Icon| {
-        t.button(key, name.to_owned())
-            .w_full()
-            .h(t.target(38.))
-            .px(6.)
-            .child(icon(glyph, 18.).color(t.muted))
-            .child(label(name, 15., 460., t.ink).truncate().grow(1.).min_w(0.))
-            .child(icon(&g::CHEVRON_RIGHT, 15.).color(t.muted))
-    };
-    if let Some(parent) = path.parent() {
-        let parent = parent.to_path_buf();
-        list = list.child(
-            entry("up".into(), "Parent folder", &g::CHEVRON_UP)
-                .on_press(move |w: &mut W| w.chat().browse(id, Some(parent.clone()))),
-        );
-    }
-    for (i, name) in folders.children.iter().enumerate() {
-        let child = path.join(name);
-        list = list.child(
-            entry(format!("dir-{i}"), name, &g::FOLDER)
-                .on_press(move |w: &mut W| w.chat().browse(id, Some(child.clone()))),
-        );
-    }
     let mut choose = t
         .button("choose", "Use this folder")
         .h(if cfg!(target_os = "ios") { 50. } else { 34. })
@@ -500,6 +500,61 @@ pub fn folder_list<W: Conversation>(chat: &Chat, t: &Theme) -> El {
                 .max_h(88.)
                 .scroll(ScrollSpec::default()),
         )
-        .child(list)
+        .child(directory_entries::<W>(
+            runtime,
+            folders,
+            t,
+            |w, id, path| w.chat().browse(id, Some(path)),
+        ))
         .child(choose)
+}
+
+pub(crate) fn directory_entries<W: Conversation>(
+    runtime: &char_api::client::RuntimeId,
+    folders: &char_api::client::Folders,
+    t: &Theme,
+    visit: fn(&mut W, char_api::client::RuntimeId, std::path::PathBuf),
+) -> El {
+    let id = *runtime;
+    let path = &folders.path;
+    let mut list = col()
+        .key(format!("folders-{id}-{}", path.display()))
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .scroll(ScrollSpec::default());
+    let entry = |key: String, name: &str, glyph: &'static Icon| {
+        t.button(key, name.to_owned())
+            .w_full()
+            .h(t.target(if cfg!(target_os = "ios") { 38. } else { 32. }))
+            .px(6.)
+            .child(icon(glyph, 18.).color(t.muted))
+            .child(
+                label(
+                    name,
+                    if cfg!(target_os = "ios") { 15. } else { 13. },
+                    460.,
+                    t.ink,
+                )
+                .truncate()
+                .grow(1.)
+                .min_w(0.),
+            )
+            .child(icon(&g::CHEVRON_RIGHT, 15.).color(t.muted))
+    };
+    if let Some(parent) = path.parent() {
+        let parent = parent.to_path_buf();
+        list = list.child(
+            entry("up".into(), "Parent folder", &g::CHEVRON_UP)
+                .on_press(move |w: &mut W| visit(w, id, parent.clone())),
+        );
+    }
+    for (i, name) in folders.children.iter().enumerate() {
+        let child = path.join(name);
+        list = list.child(
+            entry(format!("dir-{i}"), name, &g::FOLDER)
+                .on_press(move |w: &mut W| visit(w, id, child.clone())),
+        );
+    }
+    list
 }

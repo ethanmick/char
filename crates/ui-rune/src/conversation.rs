@@ -1,27 +1,13 @@
 //! A worker chooses the ordered native bindings for each message. Rune measures
 //! and materializes only mounted rows, even when the worker has stalled.
-mod tool;
+
 use crate::{Window, shared::*};
 use char_api::{Activity, Item, Kind, ToolAction, ToolPhase, client::SessionRef};
 use char_chat::Chat;
 use rune::{Color, El, GrowthSpec, ScrollSpec, TextStyle, Tx, col, el, icon, row};
 use rune_kit_core::{Kit, Markdown, MarkdownStyle, glyphs as g};
 use serde_json::{Value, json};
-use std::{
-    cell::RefCell,
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
-
-fn finished_calls<'a>(items: impl Iterator<Item = &'a Item>) -> HashSet<(Option<i64>, &'a str)> {
-    items
-        .filter_map(|item| {
-            let tool = item.info.tool.as_deref()?;
-            (tool.phase != ToolPhase::Running && !tool.call_id.is_empty())
-                .then_some((item.info.turn, tool.call_id.as_str()))
-        })
-        .collect()
-}
+use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
 /// No body, command, path, output or approval content enters the template VM.
 /// Pair only exact IDs in one turn. Text-only historical tool rows stay separate.
@@ -129,7 +115,7 @@ impl Cache {
             error: chat.error().is_some(),
             older: chat.older,
             presentation: version,
-            expansion: w.disclosure_revision,
+            expansion: w.disclosures.revision,
         };
         let mut cache = self.rows.borrow_mut();
         if let Some((old, plan)) = &*cache
@@ -210,7 +196,11 @@ impl Cache {
                         body: template.unwrap()["header"].clone(),
                     });
                 }
-                if !w.expanded.contains(&format!("{session}/{group_key}")) {
+                if !w
+                    .disclosures
+                    .expanded
+                    .contains(&format!("{session}/{group_key}"))
+                {
                     continue;
                 }
             }
@@ -343,7 +333,7 @@ impl Row<'_> {
         let session = self.session;
         let t = self.theme;
         let handle = format!("{}/{key}", session.unwrap_or_default());
-        let opened = self.window.expanded.contains(&handle);
+        let opened = self.window.disclosures.expanded.contains(&handle);
         t.button(
             if pane.is_empty() {
                 key
@@ -369,10 +359,10 @@ impl Row<'_> {
             if let Some(w) = root.pane_mut(&pane)
                 && w.chat.selected == session
             {
-                if !w.expanded.remove(&handle) {
-                    w.expanded.insert(handle.clone());
+                if !w.disclosures.expanded.remove(&handle) {
+                    w.disclosures.expanded.insert(handle.clone());
                 }
-                w.disclosure_revision += 1;
+                w.disclosures.revision += 1;
             }
         })
     }
@@ -456,9 +446,16 @@ impl Row<'_> {
                     .push(row().child(
                         self.toggle(self.entry.key.clone(), name.unwrap_or("Show details")),
                     )),
-                (Some("ToolRow"), Some(item)) if item.kind == Kind::Tool => {
-                    result.push(self.tool_row(item))
-                }
+                (Some("ToolRow"), Some(item)) if item.kind == Kind::Tool => result.push(
+                    ToolRow {
+                        theme: self.theme,
+                        chat: &self.window.chat,
+                        disclosures: &self.window.disclosures,
+                        pane: Some(&self.window.pane_id),
+                        retained_start: self.entry.retained_start,
+                    }
+                    .render::<Window>(item),
+                ),
                 (Some("ToolCommand"), Some(item)) => {
                     if let Some(tool) = item.info.tool.as_ref()
                         && let ToolAction::Command { command, .. } = &tool.action
@@ -476,6 +473,7 @@ impl Row<'_> {
                         let key = format!("output-{}", item.id);
                         let show = self
                             .window
+                            .disclosures
                             .expanded
                             .contains(&format!("{}/{key}", session.unwrap_or_default()));
                         result.push(row().child(self.toggle(key, name.unwrap_or("Output"))));
@@ -551,7 +549,7 @@ pub(crate) fn render(w: &Window, t: &Theme, presentation: &Value, revision: Revi
     let gap = dimension(presentation, "gap", 16., 0., 80.);
     let key_version = (
         revision,
-        w.disclosure_revision,
+        w.disclosures.revision,
         w.chat.older,
         w.chat.items.len(),
         w.chat.error().is_some(),
@@ -595,7 +593,7 @@ pub(crate) fn render(w: &Window, t: &Theme, presentation: &Value, revision: Revi
                     entry.retained_start,
                     entry.key == "working" && last_is_tool,
                     item.is_some_and(|m| m.kind == Kind::Tool && run == m.info.turn),
-                    w.disclosure_revision,
+                    w.disclosures.revision,
                     w.copied == item.map(|m| m.id),
                     item.map(|m| (m.text.len(), m.info.updated_ms)),
                 );
@@ -726,6 +724,7 @@ mod tests {
         window.chat.selected = Some(SessionRef::default());
         window.chat.items.push(tool(1, ToolPhase::Running));
         window
+            .disclosures
             .expanded
             .insert(format!("{}/tool-1-one", SessionRef::default()));
         // Hold the worker at its running snapshot through the completion frame.

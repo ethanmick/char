@@ -193,3 +193,135 @@ fn live_worktree_control_through_phone_and_rpc() -> Result<()> {
     driver.join().unwrap();
     Ok(())
 }
+
+#[test]
+fn phone_tool_calls_collapse_in_place_and_fetch_full_output() -> Result<()> {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("host");
+    let (runtime, mut config) = char_host::open(&home)?;
+    config.default_harness = char_scripted::ID.into();
+    config.tick_ms = 3;
+    let owner = char_host::Owner::start(runtime, &config, &[])?;
+    let _listener = owner.share(&home)?;
+    let mut phone = Phone::load(
+        tmp.path().join("phone"),
+        Arc::new(crate::local::Local(home)),
+    )?;
+    phone.command()?;
+    let Connection(id, token, drive) = phone.pair(&owner.handle.attach()?.runtime.to_string())?;
+    let (tx, rx) = mpsc::channel();
+    let driver = thread::spawn(move || {
+        drive(Box::new(move |event| {
+            let _ = tx.send(event);
+        }))
+    });
+    let mut rt = Runtime::new(
+        Window {
+            phone: Some(phone),
+            screen: Screen::New,
+            ..Default::default()
+        },
+        render,
+        (375., 667.),
+        Env::new(false, 1.),
+    );
+    let until = |rt: &mut Runtime<Window>, ready: fn(&Chat) -> bool| {
+        for _ in 0..100 {
+            let event = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let mut done = false;
+            rt.update(|w, _| {
+                let phone = w.phone.as_mut().unwrap();
+                assert!(phone.receive(id, token, event));
+                assert!(phone.chat.error().is_none(), "{:?}", phone.chat.error());
+                done = ready(&phone.chat);
+                if phone.chat.selected.is_some() {
+                    w.screen = Screen::Thread;
+                }
+            });
+            rt.frame(0.016);
+            if done {
+                return;
+            }
+        }
+        panic!("chat did not converge")
+    };
+    until(&mut rt, |chat| chat.hosts[0].online);
+    rt.update(|w, _| w.chat().start_in(id, tmp.path().to_owned()));
+    until(&mut rt, |chat| chat.selected.is_some());
+    rt.update(|w, _| {
+        w.chat().edit("inspect tools".into());
+        w.chat().send();
+    });
+    until(&mut rt, |chat| {
+        chat.items
+            .last()
+            .is_some_and(|i| i.kind == char_api::Kind::Assistant)
+            && !chat.current().unwrap().busy()
+    });
+    for _ in 0..35 {
+        rt.frame(0.016);
+    }
+    let elements = rt.elements();
+    let tools: Vec<_> = elements
+        .iter()
+        .filter(|e| e.key.as_deref().is_some_and(|key| key.starts_with("tool-")))
+        .collect();
+    assert_eq!(tools.len(), 3);
+    for (i, tool) in tools.iter().enumerate() {
+        let [x, y, width, height] = tool.rect;
+        assert_eq!([x, width, height], [18., 339., 44.]);
+        assert_eq!(y, tools[0].rect[1] + i as f32 * 44.);
+        let name = tool.label.as_deref().unwrap();
+        assert!(name.starts_with("Expand") && !name.contains('\n'));
+    }
+    assert!(
+        tools[2]
+            .label
+            .as_ref()
+            .unwrap()
+            .contains("Failed · bash · cargo test")
+    );
+    assert!(!elements.iter().any(|e| e.text.as_deref() == Some("Output")));
+    tap(&mut rt, "Expand · Completed · zsh · Read README.md");
+    // iOS accessibility can retain the first frame after the tap. The next
+    // action must already sit below the result, even before the RPC returns.
+    let expanded = rt.elements();
+    let next = expanded.iter().find(|e| e.key == tools[1].key).unwrap();
+    let panel = expanded
+        .iter()
+        .find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("details-")))
+        .unwrap();
+    assert!(next.rect[1] >= panel.rect[1] + panel.rect[3]);
+    until(&mut rt, |chat| {
+        chat.items.iter().any(|item| {
+            item.info
+                .tool
+                .as_ref()
+                .and_then(|t| t.output.as_deref())
+                .is_some_and(|s| s.ends_with("End of file"))
+        })
+    });
+    assert!(rt.elements().iter().any(|e| {
+        e.text
+            .as_deref()
+            .is_some_and(|s| s.ends_with("End of file"))
+    }));
+    tap(&mut rt, "Collapse · Completed · zsh · Read README.md");
+    tap(
+        &mut rt,
+        "Expand · Completed · github.get_repo · Look up the repository",
+    );
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("char"))
+    );
+    assert!(!rt.elements().iter().any(|e| {
+        e.text
+            .as_deref()
+            .is_some_and(|s| s.ends_with("End of file"))
+    }));
+    drop(rt);
+    driver.join().unwrap();
+    Ok(())
+}

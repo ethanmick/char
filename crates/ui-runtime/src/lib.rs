@@ -155,8 +155,6 @@ pub enum Command {
     Select,
     Retry,
     Details,
-    Workspace,
-    Browse,
     Send,
     Stop,
     Archive,
@@ -214,7 +212,6 @@ pub enum Kind {
         placeholder: Option<String>,
         initial: Option<String>,
     },
-    Browser,
     Pressable {
         command: Option<Command>,
         target: Option<String>,

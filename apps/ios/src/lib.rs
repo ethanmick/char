@@ -6,6 +6,7 @@ use char_api::{
 };
 use char_chat::{Chat, Driver, Event};
 use char_client::directory::{Host, Pairing};
+use char_ui_rune::shared::Disclosures;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, fs, path::PathBuf, sync::Arc};
 
@@ -38,6 +39,7 @@ fn storage(e: impl ToString) -> Failure {
 pub struct Phone {
     views: setup::Catalog,
     pub chat: Chat,
+    pub disclosures: Disclosures,
     path: PathBuf,
     saved: Saved,
     connector: Arc<dyn Pairing>,
@@ -58,6 +60,7 @@ impl Phone {
             path,
             saved,
             chat: Chat::default(),
+            disclosures: Disclosures::default(),
             connector,
             active: HashMap::new(),
         })
@@ -144,7 +147,7 @@ impl Phone {
             None
         };
         self.views.observe(&mut self.chat, id, &event);
-        self.chat.apply(event);
+        self.disclosures.apply(&mut self.chat, event);
         if opened.is_some()
             && opened == self.chat.selected
             && !self.chat.folder.as_os_str().is_empty()

@@ -17,7 +17,6 @@ pub(super) struct ProjectionKey {
     copied: bool,
     error: bool,
     progress: bool,
-    choosing: bool,
 }
 
 pub(super) fn projected_title(thread: &char_chat::Thread) -> String {
@@ -195,7 +194,6 @@ impl Window {
             copied: self.copied_path,
             error: chat.error().is_some(),
             progress: chat.progress().is_some(),
-            choosing: self.choosing,
         };
         if self.projected.replace(Some(signature)) == Some(signature) {
             return;

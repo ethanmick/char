@@ -58,8 +58,6 @@ impl Command {
         ("select", Self::Select),
         ("retry", Self::Retry),
         ("details", Self::Details),
-        ("workspace", Self::Workspace),
-        ("browse", Self::Browse),
         ("send", Self::Send),
         ("stop", Self::Stop),
         ("archive", Self::Archive),
