@@ -827,3 +827,48 @@ fn mount_composer_button(w: &mut Window, control: &str, kind: Widget) {
     }));
     w.regions.insert("Composer", composer);
 }
+
+#[test]
+fn accepted_folder_choice_does_not_focus_the_previous_action() {
+    for archived in [true, false] {
+        let (mut w, _driver) = picker_window();
+        if archived {
+            w.chat.threads.last_mut().unwrap().session.setup.archived = true;
+        } else {
+            w.chat.selected = None;
+        }
+        let old = if archived {
+            "restore"
+        } else {
+            "pick-workspace"
+        };
+        let mut button = folder_button();
+        if let Widget::Pressable { command, .. } = &mut button {
+            *command = Some(if archived {
+                Command::Restore
+            } else {
+                Command::New
+            });
+        }
+        mount_composer_button(&mut w, old, button);
+        let mut rt = Runtime::new(w, view::render, (1100., 760.), Env::new(true, 1.));
+        rt.frame(0.);
+        rt.update(|_, tx| tx.focus(old, false));
+        rt.frame(0.1);
+        rt.update(|w, tx| {
+            assert_eq!(tx.focused(), Some(old));
+            w.folder(tx);
+        });
+        rt.frame(0.4);
+        if !archived {
+            rt.click("runtime-1");
+            rt.frame(0.4);
+        }
+        rt.click("workspace-0");
+        rt.frame(0.4);
+        rt.update(|w, tx| {
+            assert!(w.picker.is_none());
+            assert_ne!(tx.focused(), Some(old));
+        });
+    }
+}

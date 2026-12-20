@@ -58,6 +58,9 @@ impl Window {
         }
         self.drawer = false;
         self.find_on_open = false;
+        // Dismissal explicitly restores focus. Do not let Rune retain a
+        // previous action as the return target after a successful choice.
+        tx.blur();
         self.picker = Some(match self.chat.host().filter(|h| h.online) {
             Some(h) => Picker::Folders(h.id),
             None => Picker::Runtimes,
@@ -69,7 +72,11 @@ impl Window {
         match result {
             Ok(()) => {
                 self.chat.global = None;
-                self.dismiss_picker(tx);
+                self.close_picker();
+                // The selected chat is still the previous one. Only Event::Open
+                // can focus the new editor without reactivating an old action.
+                tx.blur();
+                tx.instant();
             }
             Err(error) if self.picker.is_some() => {
                 self.choice_error = Some((error, false));
@@ -349,7 +356,7 @@ impl Picker {
                 .child(label("Browse folders…", 13., 480., t.ink).grow(1.))
                 .on_press(move |w: &mut Window, tx: &mut Tx| {
                     if w.chat.is_local(id) {
-                        w.local_folder(tx);
+                        w.local_folder(id, tx);
                     } else {
                         w.picker = Some(Self::Browse {
                             runtime: id,

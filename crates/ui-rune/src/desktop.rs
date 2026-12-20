@@ -297,7 +297,7 @@ impl Window {
         }
     }
 
-    fn local_folder(&mut self, tx: &mut Tx) {
+    fn local_folder(&mut self, runtime: char_api::client::RuntimeId, tx: &mut Tx) {
         self.close_picker();
         tx.open_folder(
             FileDialogOptions {
@@ -309,9 +309,15 @@ impl Window {
                     .map(|_| self.chat.folder.clone()),
                 ..Default::default()
             },
-            |w: &mut Window, result, tx| {
+            move |w: &mut Window, result, tx| {
                 match result {
-                    Ok(Some(path)) => w.chat.new_chat(path.canonicalize().unwrap_or(path)),
+                    Ok(Some(path)) => {
+                        let result = w
+                            .chat
+                            .try_start_in(runtime, path.canonicalize().unwrap_or(path));
+                        w.finish_folder_choice(result, tx);
+                        return;
+                    }
                     Ok(None) => {}
                     Err(e) => {
                         w.chat.global = Some(Failure::new(
