@@ -1,4 +1,4 @@
-.PHONY: ui-inspect ui-show ui-init ui-restore ui-types ios-demo dev dev-cli dev-ember dev-db ember ember-separate bench-sidebar sidebar sidebar-grouped sidebar-restore test-sidebar desktop cli build release test test-ui help remote ios ios-build ios-device ios-install
+.PHONY: ui-inspect ui-show ui-init ui-restore ui-types ios-demo dev dev-cli dev-ember dev-db ember ember-separate bench-sidebar sidebar sidebar-grouped sidebar-restore test-sidebar desktop cli build release test test-linux test-ui help remote ios ios-build ios-device ios-install
 
 desktop: ## Build and run the desktop app
 	cargo run --locked -p char-desktop
@@ -65,6 +65,12 @@ endif
 test: ## Run all offline tests, including headless UI tests
 	cargo test --locked --workspace --all-features
 	npm --prefix packages/ui test
+
+test-linux: ## Build the CLI and test the server and shared crates without the GUI or Node
+	cargo build --locked -p char
+	cargo test --locked --workspace --all-features \
+		--exclude char-desktop --exclude char-ios --exclude char-ember \
+		--exclude 'char-ui-*' --exclude char-views
 
 test-ui: ## Run just the headless desktop tests
 	cargo test --locked -p char-desktop --features scripted --test ui --test contributions --test comparison --test conversation --test customize --test reload
