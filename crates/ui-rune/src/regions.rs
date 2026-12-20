@@ -20,6 +20,15 @@ pub(super) struct ProjectionKey {
     choosing: bool,
 }
 
+pub(super) fn projected_title(thread: &char_chat::Thread) -> String {
+    let title = thread.title();
+    if title.starts_with("Draft · ") {
+        "Draft".to_owned()
+    } else {
+        title
+    }
+}
+
 impl Window {
     pub(super) fn root(&self) -> &'static str {
         if self.customizing {
@@ -150,12 +159,17 @@ impl Window {
                             );
                             let before = pane.chat.items.len();
                             let changes_state = !matches!(event, Event::Delta(..));
+                            let editor = key.starts_with("input-") && changes_state;
+                            let before_send = editor && pane.chat.can_send();
+                            let draft = is_draft_update(&event);
                             pane.apply_chat_event(event);
-                            if key.starts_with("input-") && changes_state {
+                            if editor {
                                 if pane.input.text.as_str() != pane.chat.draft {
                                     pane.input = TextEdit::new(pane.chat.draft.clone());
                                 }
-                                w.projected.set(None);
+                                if !draft || before_send != pane.chat.can_send() {
+                                    w.projected.set(None);
+                                }
                             }
 
                             if structural || pane.chat.items.len() != before {
@@ -192,12 +206,7 @@ impl Window {
         let archived = current.is_some_and(|c| c.session.setup.archived);
         let has_messages = !chat.items.is_empty();
         let session = current.map(|c| {
-            let title = c.title();
-            let title = if title.starts_with("Draft · ") {
-                "Draft".to_owned()
-            } else {
-                title
-            };
+            let title = projected_title(c);
             json!({"id":c.id.to_string(),"number":c.id.session,"title":title,"harness":c.harness,
                 "archived":archived,"activity":c.session.activity,"hasMessages":has_messages})
         });

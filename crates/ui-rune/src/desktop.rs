@@ -63,6 +63,13 @@ pub struct Window {
     handle: Option<rune::AppHandle<Window>>,
 }
 
+fn is_draft_update(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Saved(..) | Event::Changed(_, _, Some(Change::DraftSaved), _)
+    )
+}
+
 impl Window {
     pub fn on_recovery(&mut self, callback: impl FnOnce() + 'static) {
         self.on_recovery = Some(Box::new(callback));
@@ -102,7 +109,7 @@ impl Window {
                     .sync(&self.chat, "", false, self.archived, true, None);
                 self.worker = Some(thread::spawn(move || {
                     driver(Box::new(move |event| {
-                        handle.update(move |w, tx| w.receive(event, tx));
+                        handle.update_if(move |w, tx| w.receive(event, tx));
                     }))
                 }));
             }
@@ -147,7 +154,9 @@ impl Window {
         }
     }
 
-    fn receive(&mut self, event: Event, tx: &mut Tx) {
+    /// Return whether Rune needs to commit a new view for this delivery.
+    fn receive(&mut self, event: Event, tx: &mut Tx) -> bool {
+        let receipt = matches!(event, Event::Saved(..));
         let opening = if let Event::Open(id, _) = &event {
             Some(*id)
         } else {
@@ -177,12 +186,26 @@ impl Window {
         ) && changed == self.chat.selected;
         let configured = matches!(&event, Event::Changed(runtime,session,Some(Change::SetupChanged|Change::CleanupFailed(_)),_) if self.chat.selected.is_some_and(|id|id.runtime==*runtime&&id.session==session.id));
         let was_working = self.chat.progress().is_some();
+        // Draft acknowledgements still advance guards, release queued sends
+        // and update native previews. ProjectionKey already tracks sendability,
+        // errors and progress. Only a changed public title needs a new revision.
+        let draft = is_draft_update(&event);
+        let preview = draft && changed.is_some() && changed == self.chat.selected;
+        let title = preview.then(|| self.chat.current().map(regions::projected_title));
         self.apply_chat_event(event);
-        if !delta || before != self.chat.items.len() {
+        let renamed =
+            title.is_some_and(|old| old != self.chat.current().map(regions::projected_title));
+        if (!delta && !draft) || renamed || before != self.chat.items.len() {
             self.view_revision.set(self.view_revision.get() + 1);
             if before != self.chat.items.len() || opening.is_some() || configured || finished {
                 self.item_revision.set(self.item_revision.get() + 1);
             }
+        }
+        // Saved only advances the local edit queue. DraftSaved carries the
+        // visible preview. A failed follow-up post can restore a pending draft
+        // or raise an error, so let those cases take the normal redraw path.
+        if receipt && self.chat.error().is_none() && self.input.text.as_str() == self.chat.draft {
+            return false;
         }
         let opened = opening.is_some() && opening == self.chat.selected;
         if opened || configured {
@@ -238,6 +261,7 @@ impl Window {
             );
             tx.scroll_to_bottom("timeline");
         }
+        true
     }
 
     fn new_chat(&mut self, tx: &mut Tx) {
