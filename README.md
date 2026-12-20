@@ -50,7 +50,13 @@ worktree choices stay in place. Existing chats keep their harness. Set
 `"default_harness": "local.freehand#harness"` in the runtime profile’s
 `config.json` before starting Char to use it for new chats by default.
 
-Click **Connect ChatGPT** below the composer and **Continue with ChatGPT**.
+On iPhone, tap the harness name at the bottom of the composer to choose
+from the paired runtime’s available harnesses. The selection keeps your
+draft, folder and worktree options. Older runtimes and sessions that have
+started show only the current harness. Configure credentials and prompts
+on the computer running Char.
+
+On desktop, click **Connect ChatGPT** below the composer and **Continue with ChatGPT**.
 Authorize plan usage in the browser, return to Char and save. This is a
 [separate sign-in for Char](https://developers.openai.com/siwc/token-sharing-open-source).
 Char checks for GPT-6.3 Astra and requests High reasoning. Review plan limits in

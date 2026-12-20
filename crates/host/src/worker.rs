@@ -315,6 +315,7 @@ impl Worker {
                 views: self.views.catalog(),
                 runtime: self.id,
                 default_harness: self.default.clone(),
+                can_choose_harness: true,
                 harnesses: self.runtime.harnesses(),
                 workspaces: self.folders.clone(),
                 sessions: self.runtime.sessions()?,
