@@ -156,6 +156,7 @@ impl Freehand {
             cancel: cancel.clone(),
             run: s.revision + 1,
             recovered: vec![],
+            interrupted: false,
             settings,
             input: input.text().to_owned(),
             archive,
@@ -197,6 +198,7 @@ impl Run for Loop {
         {
             return Ok(());
         }
+        job.interrupted = true;
         let mut before = None;
         'pages: loop {
             let page = store.history(id, before, 32)?;
@@ -268,6 +270,7 @@ struct Job {
     archive: Option<Archive>,
     run: i64,
     recovered: Vec<(Option<i64>, String)>,
+    interrupted: bool,
     #[cfg(test)]
     test_url: Option<String>,
 }
@@ -342,7 +345,7 @@ impl Job {
             .settings
             .prompt
             .replace("{transcript_path}", &path.to_string_lossy());
-        ctx.resume(&path)?;
+        ctx.resume(&path, self.interrupted)?;
         for (index, (run, text)) in self.recovered.iter().enumerate() {
             if *run != Some(ctx.run) || index >= ctx.steered {
                 ctx.user(text)

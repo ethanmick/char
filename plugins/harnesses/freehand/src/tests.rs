@@ -474,9 +474,36 @@ fn legacy_pending_snapshot_recovers_only_the_unpublished_tail() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("transcript.json");
     fs::write(&path, r#"[{"role":"user","content":"new"}]"#).unwrap();
-    ctx.resume(&path).unwrap();
+    ctx.resume(&path, true).unwrap();
     let input = ctx.body("")["input"].to_string();
     assert!(!input.contains("\"old\""));
     assert!(input.contains("new") && input.contains("outcome is unknown"));
     assert_eq!(input.matches("\"type\":\"function_call\"").count(), 1)
+}
+
+#[test]
+fn previous_publication_marker_only_protects_interrupted_writes() {
+    use sha2::{Digest, Sha256};
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("transcript.json");
+    let before = br#"{"items":[{"role":"user","content":"previous"}]}"#;
+    fs::write(&path, before).unwrap();
+    let mut archive = serde_json::to_value(Context::default()).unwrap();
+    archive.as_object_mut().unwrap().remove("before_write");
+    archive["replaced"] = json!(Sha256::digest(before).as_slice());
+    archive["published"] = json!(vec![1; 32]);
+    archive["items"] = json!([context::message("user", "pending correction")]);
+    for interrupted in [true, false] {
+        let mut ctx: Context = serde_json::from_value(archive.clone()).unwrap();
+        ctx.resume(&path, interrupted).unwrap();
+        let sent = ctx.body("")["input"].to_string();
+        assert_eq!(sent.contains("pending correction"), interrupted);
+        assert_eq!(sent.contains("previous"), !interrupted);
+        assert!(
+            serde_json::to_value(&ctx)
+                .unwrap()
+                .get("replaced")
+                .is_none()
+        );
+    }
 }

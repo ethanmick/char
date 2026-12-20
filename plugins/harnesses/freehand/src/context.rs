@@ -19,6 +19,10 @@ pub struct Context {
     published_len: Option<usize>,
     #[serde(default)]
     before_write: Option<FileVersion>,
+    // Earlier snapshots identified the file being replaced by contents.
+    // Only consult that marker when recovering an unfinished publication.
+    #[serde(default, rename = "replaced", skip_serializing)]
+    legacy_replaced: Option<[u8; 32]>,
     pending: Vec<String>,
     pub cache: String,
 }
@@ -72,7 +76,7 @@ impl Context {
     fn note(&mut self, text: &str) {
         self.push(message("developer", text))
     }
-    pub fn resume(&mut self, path: &Path) -> Result<()> {
+    pub fn resume(&mut self, path: &Path, interrupted: bool) -> Result<()> {
         // A command can edit the file before its output is committed. Keep
         // the unpublished calls and results after that editable prefix.
         let len = if self.pending.is_empty() {
@@ -89,7 +93,13 @@ impl Context {
                         .map_or(0, |i| i + 1)
                 })
         };
-        self.adopt(path, len)?;
+        let old_file = self.legacy_replaced.take();
+        if !interrupted
+            || old_file.is_none()
+            || old_file != Some(Sha256::digest(read(path)?).into())
+        {
+            self.adopt(path, len)?;
+        }
         for id in std::mem::take(&mut self.pending) {
             self.push(result(
                 &id,
