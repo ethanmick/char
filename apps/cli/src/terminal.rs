@@ -152,7 +152,7 @@ impl View {
             },
             format_args!("{}  ·  {}", workspace_label(&session), session.title)
         );
-        if app.owner.is_none()
+        if !app.local_workspace
             && let Some(path) = session.workspace.as_deref()
         {
             let host = app.host.as_deref().unwrap_or("Local");

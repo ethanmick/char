@@ -18,17 +18,20 @@ fn pairing_starts_no_work_and_observes_another_clients_decision() -> Result<()> 
     let phone_home = tmp.path().join("phone");
     let connector = Arc::new(Local(home.clone()));
     let (runtime, _) = char_host::open(&home)?;
-    let owner = char_host::Owner::start(
+    let local = char_host::embed(
+        &home,
+        &home,
         runtime,
-        &char_host::Config {
+        char_host::Config {
             default_harness: char_scripted::ID.into(),
             tick_ms: 3,
             ..Default::default()
         },
-        &[],
+        false,
     )?;
-    let _listener = owner.share(&home)?;
-    let desktop = owner.handle.attach()?;
+    assert!(home.join("rpc/local.sock").exists());
+    assert!(!home.join("rpc/char.sock").exists());
+    let desktop = &local.client;
     let mut p = Phone::load(phone_home.clone(), connector.clone())?;
     let pending = p.command()?;
     drop(p);

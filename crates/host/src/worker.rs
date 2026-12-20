@@ -76,12 +76,21 @@ impl Owner {
         config: &Config,
         suggestions: &[PathBuf],
     ) -> Result<Self> {
+        Self::with_idle(runtime, config, suggestions, None)
+    }
+    pub(crate) fn with_idle(
+        runtime: Runtime<Sqlite>,
+        config: &Config,
+        suggestions: &[PathBuf],
+        idle: Option<Duration>,
+    ) -> Result<Self> {
         let id = runtime.storage().runtime_id()?;
         let mut worker = Worker {
             views: views::Registry::new(config.ui_dir.as_deref()),
             runtime,
             id,
             default: config.default_harness.clone(),
+            snapshot_through: config.snapshot_through,
             folders: vec![],
             observers: HashMap::new(),
         };
@@ -109,7 +118,7 @@ impl Owner {
         let alive = Arc::downgrade(&running);
         let worker = thread::spawn(move || {
             // Publish a terminal cause before dropping queued request senders.
-            let result = worker.run(interval, &rx);
+            let result = worker.run(interval, &rx, idle);
             if let Err(e) = &result {
                 // A poll may already have consumed harness output. Stop instead of
                 // advancing other runs past a failed commit or replaying a poll.
@@ -156,6 +165,7 @@ struct Worker {
     runtime: Runtime<Sqlite>,
     id: RuntimeId,
     default: String,
+    snapshot_through: Option<i64>,
     folders: Vec<Workspace>,
     observers: HashMap<Uuid, Observer>,
 }
@@ -370,6 +380,18 @@ impl Worker {
                 command,
             } => {
                 let s = self.session(target)?;
+                // Archive/restore can delete or recreate real checkouts using
+                // absolute paths embedded in copied plugin records.
+                if self.snapshot_through.is_some_and(|last| s.id <= last)
+                    && !s.setup.bindings.is_empty()
+                    && !matches!(command, Command::SaveDraft(_))
+                {
+                    return Err(Failure::new(
+                        "dev.binding",
+                        "This copied chat uses an original worktree. Start a new chat in the copy.",
+                        "refused external effect on a pre-snapshot binding",
+                    ));
+                }
                 if matches!(
                     command,
                     Command::Submit(_) | Command::Steer(_) | Command::Decide(true)
@@ -384,7 +406,13 @@ impl Worker {
             }
         })
     }
-    fn run(&mut self, interval: Duration, rx: &mpsc::Receiver<Job>) -> Result<()> {
+    fn run(
+        &mut self,
+        interval: Duration,
+        rx: &mpsc::Receiver<Job>,
+        idle: Option<Duration>,
+    ) -> Result<()> {
+        let mut idle_since = Instant::now();
         let mut next = Instant::now() + interval;
         let mut refresh = Instant::now();
         loop {
@@ -430,6 +458,11 @@ impl Worker {
             if Instant::now() >= next {
                 for update in self.runtime.tick()? {
                     self.notify(update.session, Some(update.change))?;
+                }
+                if !self.observers.is_empty() || self.runtime.has_active_runs() {
+                    idle_since = Instant::now();
+                } else if idle.is_some_and(|limit| idle_since.elapsed() >= limit) {
+                    return Ok(());
                 }
                 next = Instant::now() + interval;
             }

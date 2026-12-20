@@ -7,7 +7,7 @@ use std::{
     io,
     net::Shutdown,
     os::unix::{
-        fs::{DirBuilderExt, FileTypeExt, PermissionsExt},
+        fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt},
         net::{UnixListener, UnixStream},
     },
     sync::Arc,
@@ -22,22 +22,43 @@ pub fn remote(host: &Host) -> Result<Client> {
 fn unavailable(reason: impl ToString) -> Failure {
     Failure::new(
         "server.socket",
-        "Enable sharing in the owning app or start char serve, then reconnect.",
+        "Couldn’t connect to the local runtime. Check the profile and try again.",
         reason,
     )
 }
 fn socket(home: &Path) -> PathBuf {
     home.join("rpc/char.sock")
 }
-fn connect(home: &Path) -> Result<UnixStream> {
-    UnixStream::connect(socket(home)).map_err(unavailable)
+fn local_socket(home: &Path) -> PathBuf {
+    home.join("rpc/local.sock")
+}
+
+// Only an explicitly shared owner binds char.sock. Keep old SSH bridge
+// binaries and forced phone commands from reaching local-only owners.
+fn remote_stream(home: &Path) -> Result<UnixStream> {
+    UnixStream::connect(socket(home)).map_err(|e| {
+        Failure::new(
+            "server.remote",
+            "Start Char with remote access enabled on the host, then reconnect.",
+            format!("connect to remote bridge socket: {e}"),
+        )
+    })
 }
 pub fn attach(home: &Path) -> Result<Client> {
-    let stream = connect(home)?;
+    let stream = UnixStream::connect(local_socket(home)).or_else(|local_error| {
+        UnixStream::connect(socket(home)).map_err(|shared_error| {
+            unavailable(format!(
+                "Connect to local.sock: {local_error}. Connect to char.sock: {shared_error}."
+            ))
+        })
+    })?;
+    handshake(home, stream)
+}
+fn handshake(home: &Path, stream: UnixStream) -> Result<Client> {
     let id = fs::read_to_string(home.join("rpc/runtime"))
-        .map_err(unavailable)?
+        .map_err(|e| unavailable(format!("Read runtime identity: {e}")))?
         .parse()
-        .map_err(unavailable)?;
+        .map_err(|e| unavailable(format!("Parse runtime identity: {e}")))?;
     char_rpc::local(stream, id)
 }
 // Explicit read/write also works on SSH pipes where Linux splice can hold
@@ -54,7 +75,7 @@ fn pump(mut source: impl io::Read, mut dest: impl io::Write) -> io::Result<()> {
     }
 }
 pub fn bridge(home: &Path) -> Result<()> {
-    let mut stream = connect(home)?;
+    let mut stream = remote_stream(home)?;
     let mut input = stream.try_clone().map_err(unavailable)?;
     thread::spawn(move || {
         let _ = pump(io::stdin().lock(), &mut input);
@@ -77,15 +98,37 @@ impl Drop for Listener {
 }
 impl Owner {
     pub fn share(&self, home: &Path) -> Result<Listener> {
+        self.listen_on(home, true)
+    }
+    fn listen_on(&self, home: &Path, remote: bool) -> Result<Listener> {
+        let setup = |step: &'static str| {
+            move |e: io::Error| {
+                Failure::new(
+                    "server.listen",
+                    "Couldn’t start the local runtime. Check the profile folder permissions and try again.",
+                    format!("{step}: {e}"),
+                )
+            }
+        };
         let dir = home.join("rpc");
         match fs::DirBuilder::new().mode(0o700).create(&dir) {
-            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(unavailable(e)),
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
+                return Err(setup("Create rpc folder")(e));
+            }
             _ => {}
         }
-        let meta = dir.symlink_metadata().map_err(unavailable)?;
+        let meta = dir
+            .symlink_metadata()
+            .map_err(setup("Read rpc folder permissions"))?;
         if !meta.is_dir()
             || meta.permissions().mode() & 0o077 != 0
-            || home.metadata().map_err(unavailable)?.permissions().mode() & 0o022 != 0
+            || home
+                .metadata()
+                .map_err(setup("Read profile permissions"))?
+                .permissions()
+                .mode()
+                & 0o022
+                != 0
         {
             return Err(Failure::new(
                 "server.private",
@@ -93,20 +136,44 @@ impl Owner {
                 "unsafe profile or socket directory permissions",
             ));
         }
-        let path = socket(home);
+        let path = if remote {
+            socket(home)
+        } else {
+            local_socket(home)
+        };
         // Only the profile lock holder may remove a stale socket.
         if path
             .symlink_metadata()
             .is_ok_and(|m| m.file_type().is_socket())
         {
             if UnixStream::connect(&path).is_ok() {
-                return Err(unavailable("socket already active"));
+                return Err(unavailable("Publish endpoint: socket already active"));
             }
-            fs::remove_file(&path).map_err(unavailable)?;
+            fs::remove_file(&path).map_err(setup("Remove stale socket"))?;
         }
-        fs::write(dir.join("runtime"), self.handle.runtime.to_string()).map_err(unavailable)?;
-        let listener = UnixListener::bind(&path).map_err(unavailable)?;
-        listener.set_nonblocking(true).map_err(unavailable)?;
+        fs::write(dir.join("runtime"), self.handle.runtime.to_string())
+            .map_err(setup("Publish runtime identity"))?;
+        let listener = UnixListener::bind(&path).map_err(|e| {
+            if e.kind() == io::ErrorKind::InvalidInput {
+                Failure::new(
+                    "server.bind.path",
+                    "Char couldn’t use this profile path. Choose a shorter path and reopen Char.",
+                    format!(
+                        "Bind runtime socket ({} bytes): {e}",
+                        path.as_os_str().len()
+                    ),
+                )
+            } else {
+                setup("Bind runtime socket")(e)
+            }
+        })?;
+        let ino = path
+            .symlink_metadata()
+            .map_err(setup("Read bound socket identity"))?
+            .ino();
+        listener
+            .set_nonblocking(true)
+            .map_err(setup("Configure runtime listener"))?;
         let handle = self.handle.clone();
         let alive = Arc::new(());
         let weak = Arc::downgrade(&alive);
@@ -125,7 +192,9 @@ impl Owner {
             );
             // Unlink while the bound listener still exists, including when a
             // failed embedded owner is waiting for the window to close.
-            let _ = fs::remove_file(&path);
+            if path.symlink_metadata().is_ok_and(|m| m.ino() == ino) {
+                let _ = fs::remove_file(&path);
+            }
         });
         Ok(Listener {
             alive,
@@ -179,21 +248,27 @@ pub struct Local {
     pub owner: Option<Owner>,
 }
 pub fn local(home: &Path, folder: &Path, share: bool) -> Result<Local> {
-    match open(home) {
-        Err(e) if e.site == "profile.lock" => {
-            let client = attach(home)?;
-            Ok(Local {
-                home: home.into(),
-                client,
-                config: config(home)?,
-                embedded: false,
-                listener: None,
-                owner: None,
-            })
+    let cfg = config(home)?;
+    let remote = share || cfg.share;
+    if cfg.embedded || env::var("CHAR_RUNTIME").as_deref() == Ok("embedded") {
+        match open(home) {
+            Err(e) if e.site == "profile.lock" => {}
+            Err(e) => return Err(e),
+            Ok((runtime, cfg)) => return embed(home, folder, runtime, cfg, share),
         }
-        Err(e) => Err(e),
-        Ok((runtime, cfg)) => embed(home, folder, runtime, cfg, share),
     }
+    let client = background::connect(home, remote)?;
+    if share {
+        handshake(home, remote_stream(home)?)?;
+    }
+    Ok(Local {
+        home: home.into(),
+        client,
+        config: cfg,
+        embedded: false,
+        listener: None,
+        owner: None,
+    })
 }
 pub fn embed(
     home: &Path,
@@ -202,9 +277,9 @@ pub fn embed(
     cfg: Config,
     share: bool,
 ) -> Result<Local> {
-    let sharing = share || cfg.share;
+    let sharing = (share || cfg.share) && cfg.snapshot_through.is_none();
     let owner = Owner::start(runtime, &cfg, &cfg.workspaces)?;
-    let listener = sharing.then(|| owner.share(home)).transpose()?;
+    let listener = Some(owner.listen_on(home, sharing)?);
     Ok(Local {
         home: home.into(),
         client: owner.handle.attach()?,
@@ -214,10 +289,23 @@ pub fn embed(
         owner: Some(owner),
     })
 }
-pub fn serve(home: &Path) -> Result<()> {
+pub(crate) fn start_server(home: &Path, share: bool, automatic: bool) -> Result<(Owner, Listener)> {
     let (runtime, cfg) = open(home)?;
-    let owner = Owner::start(runtime, &cfg, &cfg.workspaces)?;
-    let _listener = owner.share(home)?;
+    if runtime.capabilities(&cfg.default_harness).is_err() {
+        return Err(Failure::new(
+            "harness.lookup",
+            "Select an installed default harness in config.json.",
+            "start runtime: unknown default harness",
+        ));
+    }
+    let idle = (automatic && cfg.idle_seconds > 0).then(|| Duration::from_secs(cfg.idle_seconds));
+    let owner = Owner::with_idle(runtime, &cfg, &cfg.workspaces, idle)?;
+    let listener = owner.listen_on(home, (share || cfg.share) && cfg.snapshot_through.is_none())?;
+    Ok((owner, listener))
+}
+
+pub fn serve(home: &Path, share: bool) -> Result<()> {
+    let (owner, _listener) = start_server(home, share, false)?;
     eprintln!("Serving Char profile {}", owner.handle.runtime);
     owner.wait()
 }
@@ -247,7 +335,14 @@ pub fn pair(args: impl Iterator<Item = String>) -> Result<String> {
             _ => return Err(usage()),
         }
     }
-    char_ssh::authorize(attach(&home)?.runtime, &home, &key, address, port, &public)
+    char_ssh::authorize(
+        handshake(&home, remote_stream(&home)?)?.runtime,
+        &home,
+        &key,
+        address,
+        port,
+        &public,
+    )
 }
 
 #[cfg(test)]

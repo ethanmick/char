@@ -92,6 +92,7 @@ struct Pending {
 
 #[derive(Default)]
 pub struct Chat {
+    pub dev_copy: bool,
     routes: Option<Routes>,
     pub hosts: Vec<Host>,
     pub browsing: Option<(RuntimeId, Folders)>,
@@ -234,7 +235,7 @@ impl Chat {
 
     pub fn multi(&self) -> bool {
         self.hosts.len() > 1
-            || !self.embedded()
+            || self.routes.as_ref().is_none_or(|r| r.local.is_nil())
             || self.hosts.first().is_some_and(|h| h.workspaces.len() > 1)
     }
     pub fn connected(&self) -> bool {

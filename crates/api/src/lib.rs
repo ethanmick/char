@@ -127,7 +127,15 @@ impl Input {
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum Command {
-    Configure { plugin: String, value: String },
+    Configure {
+        plugin: String,
+        value: String,
+    },
+    /// Set up this session without changing the project's defaults.
+    ConfigureOnce {
+        plugin: String,
+        value: String,
+    },
     Archive,
     Restore,
     SaveDraft(String),

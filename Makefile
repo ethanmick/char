@@ -1,7 +1,19 @@
-.PHONY: ios-demo bench-sidebar sidebar sidebar-grouped sidebar-restore test-sidebar desktop cli build release test test-ui help remote ios ios-build ios-device ios-install
+.PHONY: ios-demo dev dev-cli dev-ember dev-db ember ember-separate bench-sidebar sidebar sidebar-grouped sidebar-restore test-sidebar desktop cli build release test test-ui help remote ios ios-build ios-device ios-install
 
 desktop: ## Build and run the desktop app
 	cargo run --locked -p char-desktop
+
+ember: ## Run the menu-bar shell against the main Char checkout or CHAR_WORKSPACE
+ember-separate: ## Run Ember alongside Char with separate chats in CHAR_HOME/ember
+ember ember-separate:
+	CHAR_SHELL=$@ CHAR_WORKSPACE="$${CHAR_WORKSPACE:-$$(git worktree list --porcelain | sed -n '1s/^worktree //p')}" cargo run --locked -p char-desktop
+
+dev: ## Start desktop with a fresh offline copy of the current profile database
+dev-cli: ## Start CLI with a fresh offline database copy
+dev-ember: ## Start Ember with a fresh offline database copy
+dev-db: ## Print the path of a fresh database copy without running migrations
+dev dev-cli dev-ember dev-db:
+	@./scripts/dev $@
 
 sidebar: ## Export the bundled sidebar into this profile without overwriting edits
 	cargo run --quiet --locked -p char-desktop -- sidebar init
@@ -41,8 +53,8 @@ test: ## Run all offline tests, including headless UI tests
 test-ui: ## Run just the headless desktop tests
 	cargo test --locked -p char-desktop --features scripted --test ui
 
-remote: ## Run the foreground application server
-	cargo run --locked -p char -- serve
+remote: ## Run the foreground application server with SSH bridge access
+	cargo run --locked -p char -- serve --share
 
 help: ## List available commands
 	@awk -F ': ## ' '/^[a-z-]+: ## / { printf "  make %-18s %s\n", $$1, $$2 }' Makefile

@@ -162,6 +162,8 @@ fn run(dir: &Path, scenario: &str, lines: &str, success: bool) -> (String, Strin
         )
         .env("CHAR_HOME", dir.join("profile"))
         .env("OPENAI_API_KEY", "not-a-key")
+        // Each fake App Server scenario requires a different process environment.
+        .env("CHAR_RUNTIME", "embedded")
         .env("SCENARIO", scenario)
         .arg("--details")
         .stdin(Stdio::piped())

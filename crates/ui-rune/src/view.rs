@@ -130,6 +130,7 @@ fn composer(w: &Window, t: &Theme, width: f32) -> El {
         })
         .on_submit(Window::send);
     let mut controls = row()
+        .flex_wrap()
         .center_y()
         .gap(7.)
         .w_full()
@@ -348,7 +349,35 @@ pub fn render(w: &Window, cx: &mut Cx<Window>) -> El {
     let t = &Theme::new(cx.system_dark());
     let (width, height) = cx.window_size();
     if !w.chat.connected() {
+        let busy = w.can_separate();
+        let title = if busy {
+            "Char is already running"
+        } else {
+            "Couldn’t open Char"
+        };
+        let mut actions = row().center().gap(10.).child(
+            t.button("retry", "Retry")
+                .px(18.)
+                .fill(if busy { t.soft } else { t.ink })
+                .child(label(
+                    "Retry",
+                    13.,
+                    540.,
+                    if busy { t.ink } else { t.paper },
+                ))
+                .on_press(Window::retry),
+        );
+        if busy {
+            actions = actions.child(
+                t.button("separate", "Open Separate Profile")
+                    .px(14.)
+                    .fill(t.ink)
+                    .child(label("Open Separate Profile", 13., 540., t.paper))
+                    .on_press(Window::separate),
+            );
+        }
         return col()
+            .key("startup")
             .w_full()
             .h_full()
             .fill(t.paper)
@@ -359,19 +388,15 @@ pub fn render(w: &Window, cx: &mut Cx<Window>) -> El {
                     .center()
                     .gap(16.)
                     .child(icon(&EMBER, 42.))
-                    .child(label("Couldn’t open Char", 21., 570., t.ink))
-                    .child(
-                        col()
-                            .w((width - 64.).min(530.))
-                            .child(notice::<Window>(&w.chat, w.details, t)),
-                    )
-                    .child(
-                        t.button("retry", "Retry")
-                            .px(18.)
-                            .fill(t.ink)
-                            .child(label("Retry", 13., 540., t.paper))
-                            .on_press(Window::retry),
-                    ),
+                    .child(label(title, 21., 570., t.ink))
+                    .child(col().w((width - 64.).min(530.)).child(failure_notice(
+                        w.chat.error(),
+                        w.details,
+                        t,
+                        |w: &mut Window, _| w.toggle_details(),
+                        None,
+                    )))
+                    .child(actions),
             )
             .child(el().h(52.));
     }
@@ -383,7 +408,8 @@ pub fn render(w: &Window, cx: &mut Cx<Window>) -> El {
         (width * 0.222).clamp(213., 264.)
     };
     let side = if !narrow && !w.hidden { rail + 1. } else { 0. };
-    let col_w = (width - side - 64.).min(754.);
+    let gutter = if width < 500. { 12. } else { 32. };
+    let col_w = (width - side - 2. * gutter).min(754.);
     let mut root = row().w_full().h_full().fill(t.paper);
     let shelf = || {
         row()
@@ -404,6 +430,11 @@ pub fn render(w: &Window, cx: &mut Cx<Window>) -> El {
         .px(20.);
     if side == 0. {
         bar = bar.child(el().w(94.));
+    }
+    if w.chat.dev_copy {
+        bar = bar.child(label("Dev copy", 13., 510., t.muted));
+    } else if w.profile == Profile::Separate {
+        bar = bar.child(label("Ember profile", 13., 510., t.muted));
     }
     if let Some(c) = w.chat.current()
         && !w.chat.items.is_empty()

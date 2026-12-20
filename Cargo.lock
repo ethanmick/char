@@ -261,12 +261,24 @@ dependencies = [
  "char-api",
  "char-chat",
  "char-client",
+ "char-ember",
  "char-host",
  "char-scripted",
  "char-sidebar",
  "char-ui-rune",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "char-ember"
+version = "0.1.0"
+dependencies = [
+ "char-api",
+ "char-client",
+ "char-ui-rune",
+ "rune",
+ "rune-kit-core",
 ]
 
 [[package]]

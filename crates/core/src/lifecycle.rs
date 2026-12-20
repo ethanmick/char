@@ -61,6 +61,7 @@ impl<S: Storage> Runtime<S> {
         session: &mut Session,
         plugin: String,
         value: String,
+        remember: bool,
     ) -> Result<i64> {
         if session.setup.started {
             return Err(Failure::new(
@@ -74,7 +75,7 @@ impl<S: Storage> Runtime<S> {
         self.store.write(
             session.id,
             session.activity,
-            Write::Setup(&session.setup, Some((&plugin, &choice))),
+            Write::Setup(&session.setup, remember.then_some((&plugin, &choice))),
         )
     }
 

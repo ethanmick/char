@@ -1,5 +1,5 @@
 [workspace]
-members = ["apps/*", "crates/*", "plugins/harnesses/*", "plugins/connectors/*", "plugins/workspaces/*","plugins/session/*"]
+members = ["apps/*", "crates/*", "plugins/harnesses/*", "plugins/connectors/*", "plugins/workspaces/*","plugins/session/*", "plugins/shells/*"]
 default-members = ["apps/cli"]
 resolver = "3"
 

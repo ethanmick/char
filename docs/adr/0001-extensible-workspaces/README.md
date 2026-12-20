@@ -4,7 +4,7 @@
 | --- | --- |
 | Status | Proposed for adoption |
 | Date | 2026-12-17 |
-| Scope | Desktop host, first-party features, third-party extensions and team distributions |
+| Scope | Desktop shells, companion clients, first-party features, third-party extensions and team distributions |
 
 This record describes the extension system we want to ship. [ADR 0002](../0002-char-runtime/README.md) defines the runtime it builds on, the first usable application and the order of implementation.
 
@@ -77,6 +77,20 @@ Shipped profile + team policy + personal and workspace overrides
 
 **The extension contract is the common boundary.** React and native executables can produce the same host-rendered view descriptions. The host dispatches events to the owning plugin. Stable control IDs and handler IDs keep executable code and closures in their originating process. A custom surface uses the same lifecycle and command system with a separate graphics transport.
 
+### Shells, workspaces and orchestration
+
+The application may have **zero visible windows**. A profile selects an application shell, itself a replaceable plugin. The shell decides how to enter Char, which surfaces appear together and when to ask for attention. The familiar desktop shell opens a Chat workspace. A menu-bar shell can start in the background, open a movable input panel, dismiss it after dispatch and open the same Chat workspace on demand. A third shell could organize the day around pending decisions and completed work.
+
+Keep three choices independent.
+
+- **Shell.** Request windows, floating panels, overlays, menu-bar items, global shortcuts and notifications through host-managed capabilities. Bind entry points to commands. The host owns OS registration, focus, accessibility, display boundaries, permission checks, conflicts, cleanup and recovery. A shortcut or tray failure must leave a way back into Char.
+- **Workspace.** Present a coherent view of work. Mount a workspace in different surfaces, even concurrently. Selection, search and presentation belong to each view. No application-wide current session, project, agent or conversation is required. Stable session references let a person inspect the same work in Chat, Activity or a review board.
+- **Orchestration.** Decide how a request becomes work, which authorized runtimes and agents participate, how they share results and when to interrupt the person. A one-shot command can start one session. A coordinator may instead manage many. Neither needs a visible transcript. Replacing a shell leaves these policies and outstanding work intact.
+
+Closing a panel or the last workspace, reloading a view and quitting a runtime owner are distinct actions. Keep connections and event processing alive without visible windows. Report dispatch acceptance separately from completion. Preserve unsent input on failure and reconcile uncertain delivery before retrying. Show where work went and let the person inspect or stop it. [ADR 0003](../0003-session-hosts/README.md) defines execution lifetime, including the effect of quitting an embedded owner and disconnecting from a remote host.
+
+A package can contribute a desktop shell and smaller views in native iPhone slots. Share service contracts, command identities, session references and state across authorized clients. Advertise supported surfaces per platform. A decision reached on the phone must update the desktop without requiring either client to reproduce the other's window layout.
+
 ### React and native composition
 
 Use standard React with a custom renderer targeting the native component tree. React owns component identity and reconciliation. The renderer translates commits into host operations, and Rust owns native layout and paint. The installed host transforms JSX and TSX, runs components in a retained worker and applies validated view updates in Rust. Authors can use keyed components, composition, context and supported hooks without a browser or a separately installed JavaScript runtime. Publish the supported React features and modules explicitly. DOM, CSS, browser timers and arbitrary package imports are outside the base contract.
@@ -84,6 +98,8 @@ Use standard React with a custom renderer targeting the native component tree. R
 Expose the same components our team uses, from buttons, menus and layout containers to session rows, trees, editors, model and worktree pickers, conversations, diff viewers and virtualized lists. A plugin can use a component unchanged, supply named children, wrap the inherited implementation or replace it. Wrappers receive the next implementation directly so they cannot accidentally resolve themselves. Native controls retain their platform behavior wherever they appear.
 
 A conversation component accepts a session handle. Rust consumes the stream and updates the visible text. A plugin interested in status receives a change of status. It does not have to receive every token, reconstruct the transcript or redraw on every frame. The same rule applies to large lists and source documents.
+
+Compose the bundled Chat workspace through the public components. Use replaceable parts for a single implementation and additive slots for independently installed controls. Allow authors to change grouping, filtering and sort order without rebuilding the session list. Group by stable project identity across worktrees. Expose header actions, welcome content, host and workspace pickers, composer tools, setup and archive states, message presentation, tool groups and contextual notices. Keep the editor, draft, variable-height history, scroll anchor, streaming Markdown, approval decisions and accessible diagnostics native. Supply structured tool events for custom presentations. A fixed-height sidebar list cannot model a growing response.
 
 ### Incremental UI updates
 
@@ -202,6 +218,7 @@ The team must maintain a public SDK, protocol compatibility, native component qu
 
 A release should satisfy these end-to-end checks on the distributed host.
 
+- **Shell substitution.** Start without a workspace window. Invoke a floating composer twice and dispatch two requests. Open Chat, inspect both sessions, close it during execution and summon the composer again. Preserve existing drafts and selection. Verify that replacing the shell leaves work running, stale callbacks are ignored and recovery remains reachable. Open a shared session through a supported phone slot and observe the same result.
 - **Default and upgrade.** Start with no setup. Hide dictation, insert a ticket button, add provider icons and select ticket grouping. Upgrade to a version with a new default control. All four choices survive, the new control appears and restoring one choice leaves the others intact.
 - **Substitution.** Install local live dictation. The existing button and shortcut both select it. Missing models, denied microphone access and provider failure preserve the draft and never send audio elsewhere.
 - **Multiple surfaces.** Install two plugins that each declare `chat.new`. From a different workspace, invoke each through ⌘K and verify the correct handler runs. Hide one rail item and test its shortcut. Disable its package and verify the other command still works. Reinstall and verify saved placements resolve to the original owner.

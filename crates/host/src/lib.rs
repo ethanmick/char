@@ -1,4 +1,6 @@
 //! Shared composition root for local clients. No window or terminal dependencies.
+mod background;
+pub use background::runtime_entry;
 mod server;
 mod views;
 mod worker;
@@ -23,6 +25,9 @@ pub struct Config {
     pub worktree_root: Option<PathBuf>,
     pub tick_ms: u64,
     pub share: bool,
+    pub idle_seconds: u64,
+    pub embedded: bool,
+    pub snapshot_through: Option<i64>,
     pub workspaces: Vec<PathBuf>,
 }
 
@@ -34,6 +39,9 @@ impl Default for Config {
             worktree_root: None,
             tick_ms: 65,
             share: false,
+            idle_seconds: 3,
+            embedded: false,
+            snapshot_through: None,
             workspaces: vec![],
         }
     }
@@ -122,7 +130,10 @@ pub fn open(home: &Path) -> Result<(Runtime<Sqlite>, Config)> {
         }
     }
     let mut runtime = Runtime::new(store);
-    runtime.register(char_codex::Codex)?;
+    // A copied checkpoint still refers to the real native harness thread.
+    if config.snapshot_through.is_none() {
+        runtime.register(char_codex::Codex)?;
+    }
     let root = match config.worktree_root.as_deref() {
         None => home.join("worktrees"),
         Some(path) if path.is_absolute() => path.to_owned(),
@@ -194,7 +205,7 @@ pub fn workspace(
         ..
     } = local;
     let mut catalog = client.catalog()?;
-    let selected = if embedded {
+    let selected = {
         let workspace = client.register(folder)?;
         let id = match catalog.sessions.iter().find(|s| {
             !s.setup.archived
@@ -215,13 +226,6 @@ pub fn workspace(
         };
         catalog = client.catalog()?;
         Some(id)
-    } else {
-        catalog
-            .sessions
-            .iter()
-            .find(|s| !s.setup.archived && s.project() == Some(folder))
-            .or_else(|| catalog.sessions.iter().find(|s| !s.setup.archived))
-            .map(|s| s.id)
     };
     let snapshot = selected.map(|id| client.open(id)).transpose()?;
     let (routes, drive) = char_client::routes::route(

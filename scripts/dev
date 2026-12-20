@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Take a private, consistent pre-migration snapshot, then run this checkout."""
+import argparse
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import sys
+import tempfile
+import time
+import uuid
+
+
+def snapshot(source, base):
+    source = (source / "char.sqlite3").resolve(strict=True)
+    base.mkdir(mode=0o700, parents=True, exist_ok=True)
+    profile = Path(tempfile.mkdtemp(prefix="copy-", dir=base)).resolve()
+    try:
+        deadline = time.monotonic() + 60
+
+        def progress(status, remaining, pages):
+            if remaining and time.monotonic() > deadline:
+                raise TimeoutError("The database is busy. Retry when writes slow down.")
+
+        # Never use Char's open() on the source. It recovers runs and migrates.
+        # A pinned read transaction includes committed WAL frames.
+        with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as src, \
+             closing(sqlite3.connect(profile / "char.sqlite3")) as dst:
+            src.execute("BEGIN")
+            version = src.execute("PRAGMA user_version").fetchone()[0]
+            if not version:
+                raise ValueError("Select a Char profile containing a session database.")
+            src.backup(dst, pages=128, progress=progress)
+            src.rollback()
+            if dst.execute("PRAGMA quick_check").fetchone() != ("ok",):
+                raise ValueError("The database copy failed its integrity check.")
+            last = dst.execute("SELECT coalesce(max(id),0) FROM sessions").fetchone()[0]
+            # Earlier schemas acquire their first identity during migration.
+            if version >= 3:
+                with dst:
+                    if dst.execute("UPDATE identity SET id=?", (uuid.uuid4().hex,)).rowcount != 1:
+                        raise ValueError("Expected exactly one runtime identity.")
+        (profile / "config.json").write_text(json.dumps({
+            "default_harness": "local.scripted#harness",
+            "snapshot_through": last,
+        }) + "\n")
+        return profile
+    except BaseException:
+        shutil.rmtree(profile)
+        raise
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=["dev", "dev-cli", "dev-ember", "dev-db"])
+    args = parser.parse_args()
+    os.umask(0o077)
+    source = Path(os.environ.get("CHAR_HOME", Path.home() / ".char"))
+    profile = snapshot(source, Path.home() / ".char-dev")
+    if args.mode == "dev-db":
+        print(profile / "char.sqlite3")
+        return
+    print(f"Char dev copy · {profile}\nNew chats use the offline scripted harness.", file=sys.stderr)
+    env = {**os.environ, "CHAR_HOME": str(profile)}
+    env.pop("CHAR_SHELL", None)
+    if args.mode == "dev-ember":
+        env["CHAR_SHELL"] = "ember"
+    package = "char" if args.mode == "dev-cli" else "char-desktop"
+    os.execvpe("cargo", ["cargo", "run", "--locked", "-p", package, "--features", "scripted"], env)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, sqlite3.Error, ValueError) as error:
+        sys.exit(f"Couldn’t prepare an isolated Char launch. Check the source and free space.\n"
+                 f"Details · dev.snapshot · {type(error).__name__} · {error}")

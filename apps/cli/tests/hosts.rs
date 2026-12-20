@@ -266,7 +266,7 @@ fn serve_and_bridge_use_the_same_profile_without_starting_another_owner() -> Res
         cmd.current_dir(home).arg("--home").arg(home);
         cmd
     };
-    let server = Child(cli().arg("serve").spawn().unwrap());
+    let server = Child(cli().args(["serve", "--share"]).spawn().unwrap());
     let deadline = Instant::now() + Duration::from_secs(5);
     while !home.join("rpc/char.sock").exists() {
         assert!(Instant::now() < deadline);
@@ -545,5 +545,73 @@ fn pairing_installs_one_scoped_key_in_a_temporary_account() -> Result<()> {
     assert!(file.starts_with("# existing line\nrestrict,command=\""));
     assert!(file.contains(" bridge --home "));
     assert!(file.ends_with(&format!("char-{}\n", owner.handle.attach()?.runtime)));
+    Ok(())
+}
+
+#[cfg(feature = "scripted")]
+#[test]
+fn first_launch_race_shares_one_private_owner_and_approval_survives_all_clients() -> Result<()> {
+    let root = tempdir().unwrap();
+    let home = root.path();
+    fs::write(
+        home.join("config.json"),
+        serde_json::json!({
+            "default_harness":char_scripted::ID,"tick_ms":5,"idle_seconds":1,
+            "workspaces":[home]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let cli = || {
+        let mut cmd = Process::new(env!("CARGO_BIN_EXE_char"));
+        cmd.current_dir(home)
+            .arg("--home")
+            .arg(home)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        cmd
+    };
+    assert!(!cli().arg("--attach").status().unwrap().success());
+    let clients: Vec<_> = (0..4)
+        .map(|_| cli().arg("workspaces").spawn().unwrap())
+        .collect();
+    for child in clients {
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+    assert!(home.join("rpc/local.sock").exists());
+    assert!(!home.join("rpc/char.sock").exists());
+    assert!(!cli().arg("bridge").status().unwrap().success());
+    assert!(!cli().arg("--share").status().unwrap().success());
+    let c = char_host::attach(home)?;
+    assert!(c.catalog()?.sessions.is_empty());
+    let id = create(&c, Uuid::new_v4())?;
+    c.command(id, Guard::default(), submit("permission"), Uuid::new_v4())?;
+    drop(c);
+    thread::sleep(Duration::from_millis(1450));
+    let viewer = char_host::attach(home)?;
+    assert_eq!(viewer.runtime, id.runtime);
+    let live = wait(&viewer, id, Activity::AwaitingApproval)?;
+    viewer.command(
+        id,
+        live.session.guard,
+        Command::Decide(false),
+        Uuid::new_v4(),
+    )?;
+    wait(&viewer, id, Activity::Idle)?;
+    drop(viewer);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while home.join("rpc/local.sock").exists() {
+        assert!(
+            Instant::now() < deadline,
+            "runtime didn't stop after going idle"
+        );
+        thread::sleep(Duration::from_millis(40));
+    }
+    assert!(cli().arg("workspaces").status().unwrap().success());
+    let c = char_host::attach(home)?;
+    assert_eq!(c.runtime, id.runtime);
+    assert_eq!(c.open(id.session)?.session.activity, Activity::Idle);
     Ok(())
 }

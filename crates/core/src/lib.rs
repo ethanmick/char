@@ -146,6 +146,10 @@ impl<S: Storage> Runtime<S> {
         }
     }
 
+    /// Includes runs waiting for a decision with no clients attached.
+    pub fn has_active_runs(&self) -> bool {
+        !self.runs.is_empty()
+    }
     pub fn storage(&self) -> &S {
         &self.store
     }
@@ -263,6 +267,7 @@ impl<S: Storage> Runtime<S> {
         let guard = self.session(id)?.guard;
         match &command {
             Command::Configure { .. }
+            | Command::ConfigureOnce { .. }
             | Command::Archive
             | Command::Restore
             | Command::Submit(_)
@@ -318,7 +323,11 @@ impl<S: Storage> Runtime<S> {
         let state = session.activity;
         let (revision, change) = match command {
             Command::Configure { plugin, value } => (
-                self.configure(&mut session, plugin, value)?,
+                self.configure(&mut session, plugin, value, true)?,
+                Change::SetupChanged,
+            ),
+            Command::ConfigureOnce { plugin, value } => (
+                self.configure(&mut session, plugin, value, false)?,
                 Change::SetupChanged,
             ),
             Command::Archive | Command::Restore => {
