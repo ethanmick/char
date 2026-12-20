@@ -44,6 +44,10 @@ fn client() -> Result<Client> {
 
 #[derive(Serialize, Deserialize, Default)]
 struct Credentials {
+    // Only an explicit login or logout supersedes an in-flight sign-in.
+    // Ordinary token rotation does not change the account.
+    #[serde(default)]
+    session_revision: u64,
     client_id: String,
     subject: String,
     email: String,
@@ -110,6 +114,7 @@ impl Credentials {
         }
         self.scopes.clear();
         apply(self, token)?;
+        self.session_revision = self.session_revision.wrapping_add(1);
         self.client_id = id.clone();
         self.subject = subject.into();
         self.email = claims["email"].as_str().unwrap_or("ChatGPT").into();
@@ -152,7 +157,7 @@ fn vault(home: &Path, data: Option<&[u8]>) -> Result<Vec<u8>> {
     }
     read(&path)
 }
-fn lock(home: &Path) -> Result<File> {
+pub(super) fn lock(home: &Path) -> Result<File> {
     private_dir(home)?;
     let file = File::options()
         .create(true)
@@ -200,6 +205,7 @@ pub fn configured(home: &Path, mode: Mode) -> bool {
 pub fn sign_out(home: &Path) -> Result<()> {
     let _lock = lock(home)?;
     let mut c = load(home)?;
+    c.session_revision = c.session_revision.wrapping_add(1);
     let token = std::mem::take(&mut c.refresh);
     c.access.clear();
     c.expiry = 0;
@@ -438,7 +444,7 @@ pub fn login(home: &Path, cancel: &AtomicBool, choice: Option<&str>) -> Result<S
             atomic(&path, host.as_bytes())?
         }
         let c = load(home)?;
-        (host, c.select(choice)?, (c.client_id, c.refresh))
+        (host, c.select(choice)?, c.session_revision)
     };
     let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(auth)?;
     let redirect = format!(
@@ -506,9 +512,7 @@ pub fn login(home: &Path, cancel: &AtomicBool, choice: Option<&str>) -> Result<S
         .map_err(transport)?;
     let _lock = lock(home)?;
     let mut c = load(home)?;
-    if cancel.load(Ordering::Relaxed)
-        || (c.client_id.as_str(), c.refresh.as_str()) != (initial.0.as_str(), initial.1.as_str())
-    {
+    if cancel.load(Ordering::Relaxed) || c.session_revision != initial {
         return Err(auth("cancelled or account changed"));
     }
     c.activate(id, &claims, &v, &catalog)?;
@@ -552,7 +556,9 @@ mod tests {
         c.activate("one".into(), &a, &token, &catalog).unwrap();
         assert_eq!(c.select(None).unwrap(), "one");
         assert_eq!(c.select(Some("new")).unwrap(), "");
+        let revision = c.session_revision;
         c.activate("two".into(), &b, &token, &catalog).unwrap();
+        assert_ne!(revision, c.session_revision);
         assert!(c.activate("one".into(), &b, &token, &catalog).is_err());
         assert_eq!(c.select(Some("one")).unwrap(), "one");
         c.activate("one".into(), &a, &token, &catalog).unwrap();
@@ -565,8 +571,10 @@ mod tests {
         assert!(apply(&mut c, &token).is_err());
         token["scope"] = json!("openid chatgpt.tokens.use.direct");
         apply(&mut c, &token).unwrap();
+        let revision = c.session_revision;
         let v = json!({"access_token":"second","refresh_token":"new","expires_in":3600});
         apply(&mut c, &v).unwrap();
+        assert_eq!(c.session_revision, revision);
         assert_eq!((c.access.as_str(), c.refresh.as_str()), ("second", "new"));
         assert!(c.expiry > now() + 300)
     }

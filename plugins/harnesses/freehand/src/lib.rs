@@ -55,7 +55,17 @@ impl Settings {
         }
     }
     pub fn save(&self, home: &Path) -> Result<()> {
-        private_dir(home)?;
+        let _lock = auth::lock(home)?;
+        self.write(home)
+    }
+    /// Billing-only commands must preserve edits made while the browser was open.
+    pub fn set_mode(home: &Path, mode: Mode) -> Result<()> {
+        let _lock = auth::lock(home)?;
+        let mut settings = Self::load(home)?;
+        settings.mode = mode;
+        settings.write(home)
+    }
+    fn write(&self, home: &Path) -> Result<()> {
         atomic(
             &home.join("settings.json"),
             &serde_json::to_vec_pretty(self).map_err(io)?,

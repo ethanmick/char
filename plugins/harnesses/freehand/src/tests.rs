@@ -531,3 +531,18 @@ fn previous_publication_marker_only_protects_interrupted_writes() {
         );
     }
 }
+
+#[test]
+fn billing_only_updates_keep_the_latest_prompt() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut panel = Settings::load(dir).unwrap();
+    for mode in [Mode::Api, Mode::ChatGPT] {
+        panel.prompt.push_str("\nA newer preference.");
+        panel.save(dir).unwrap();
+        Settings::set_mode(dir, mode).unwrap();
+        let saved = Settings::load(dir).unwrap();
+        assert!(saved.mode == mode);
+        assert_eq!(saved.prompt, panel.prompt);
+    }
+}

@@ -850,7 +850,6 @@ char workspaces [--host NAME]
         {
             use char_freehand::{Mode, Settings, auth};
             let dir = home.join("freehand");
-            let mut settings = Settings::load(&dir)?;
             match *action {
                 "login" => {
                     auth::login(
@@ -858,8 +857,7 @@ char workspaces [--host NAME]
                         &std::sync::atomic::AtomicBool::new(false),
                         extra.first().copied(),
                     )?;
-                    settings.mode = Mode::ChatGPT;
-                    settings.save(&dir)?;
+                    Settings::set_mode(&dir, Mode::ChatGPT)?;
                     println!(
                         "Using ChatGPT plan. Manage usage at https://chatgpt.com/settings/usage"
                     );
@@ -877,8 +875,7 @@ char workspaces [--host NAME]
                         return Err(usage());
                     }
                     auth::set_key(&dir, &key)?;
-                    settings.mode = Mode::Api;
-                    settings.save(&dir)?;
+                    Settings::set_mode(&dir, Mode::Api)?;
                     println!("Using OpenAI API credits.");
                 }
                 _ => return Err(usage()),
