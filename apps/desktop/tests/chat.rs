@@ -107,6 +107,11 @@ fn independent_panes_can_follow_the_same_session_then_diverge() -> Result<()> {
     pane.chat.send();
     pane.until(|c| !c.current().unwrap().busy() && !c.items.is_empty());
     assert_eq!(primary.chat.items.last().unwrap().text, "Read skipped.");
+    pane.chat.archive();
+    pane.until(|c| !c.pending() && !c.loading());
+    assert_eq!(pane.chat.selected, Some(second));
+    assert!(pane.chat.current().unwrap().session.setup.archived);
+    assert_eq!(primary.chat.selected, Some(first));
     pane.close();
     primary.close();
     Ok(())
@@ -367,6 +372,34 @@ fn moved_project_after_archive_leaves_the_workspace_chooser_usable() -> Result<(
     client.chat.new_chat(moved.clone());
     client.until(|c| c.current().is_some());
     assert_eq!(client.chat.folder, moved.canonicalize().unwrap());
+    client.close();
+    Ok(())
+}
+
+#[test]
+fn losing_the_host_while_opening_the_replacement_keeps_the_error_visible() -> Result<()> {
+    let home = tempfile::tempdir().unwrap();
+    let mut client = Client::open(home.path(), home.path())?;
+    let id = client.chat.selected.unwrap();
+    client.chat.edit("Archive me".into());
+    client.chat.send();
+    client.until(|c| !c.pending() && !c.current().unwrap().busy());
+    client.chat.archive();
+    client.until(|c| c.loading() && c.current().unwrap().session.setup.archived);
+    client.chat.apply(Event::Offline(
+        id.runtime,
+        char_api::Failure::new("test.offline", "Host offline.", "fixture"),
+    ));
+    assert!(client.chat.selected.is_none() && client.chat.items.is_empty());
+    assert_eq!(client.chat.error().unwrap().site, "test.offline");
+    assert!(
+        client
+            .chat
+            .error()
+            .unwrap()
+            .message
+            .contains("Local work stopped")
+    );
     client.close();
     Ok(())
 }

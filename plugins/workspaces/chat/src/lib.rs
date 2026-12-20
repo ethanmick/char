@@ -100,6 +100,7 @@ enum OpenReason {
 pub struct Chat {
     pub dev_copy: bool,
     routes: Option<Routes>,
+    observer: bool,
     pub hosts: Vec<Host>,
     pub browsing: Option<(RuntimeId, Folders)>,
     browse_request: Option<(RuntimeId, Uuid)>,
@@ -152,6 +153,9 @@ impl Chat {
             .observe(id.runtime)?;
         let mut chat = Self::with_routes(routes);
         chat.dev_copy = self.dev_copy;
+        // An explicit pane belongs to its binding. Only the navigation
+        // view should open a replacement session after archiving.
+        chat.observer = true;
         chat.selected = Some(id);
         Ok((chat, driver))
     }
@@ -681,7 +685,8 @@ impl Chat {
                     .find_map(|(id, p)| (id.runtime == runtime).then_some((*id, p.revision?)))
                 {
                     self.cancel_pending(id);
-                    if self.selected == Some(id)
+                    if !self.observer
+                        && self.selected == Some(id)
                         && self.current().is_some_and(|t| {
                             t.session.setup.archived && t.session.revision == revision
                         })
@@ -702,21 +707,24 @@ impl Chat {
                     self.close_browser();
                     self.global = Some(e.clone());
                 }
-                if let Some(h) = self.hosts.iter_mut().find(|h| h.id == runtime) {
-                    h.online = false;
-                    h.error = Some(e);
-                }
-                if self.selected.is_none_or(|id| id.runtime != runtime) {
-                    self.show_stopped_owner(runtime);
-                }
                 let reason = self.opening.remove(&runtime);
                 if self.focus == Some(runtime) {
                     self.focus = None;
                     if let Some(OpenReason::AfterArchive(id)) = reason
                         && self.selected == Some(id)
                     {
+                        // Without a selection the welcome screen no longer
+                        // inherits this host's error. Keep it until reconnect.
+                        self.global = Some(e.clone());
                         self.clear_selection();
                     }
+                }
+                if let Some(h) = self.hosts.iter_mut().find(|h| h.id == runtime) {
+                    h.online = false;
+                    h.error = Some(e);
+                }
+                if self.selected.is_none_or(|id| id.runtime != runtime) {
+                    self.show_stopped_owner(runtime);
                 }
                 for id in self
                     .pending
@@ -859,7 +867,7 @@ impl Chat {
                 if confirmed && let Some(next) = self.pending.remove(&id).and_then(|p| p.next) {
                     self.save(id, session.guard.draft, next);
                 }
-                if confirmed && session.setup.archived {
+                if confirmed && session.setup.archived && !self.observer {
                     self.after_archive(id);
                 }
                 if visible {
