@@ -9,6 +9,7 @@ use std::{
     process::Command,
 };
 
+pub const IPHONE: &str = include_str!("../ui/iPhone.tsx");
 pub const ID: &str = "local.git#worktree";
 pub const LOCAL: &str = "local";
 pub const CURRENT: &str = "HEAD";
@@ -66,6 +67,22 @@ fn git(dir: &Path, site: &'static str, message: &'static str, args: &[&str]) -> 
 fn path(p: &Path) -> Result<&str> {
     p.to_str()
         .ok_or_else(|| Failure::new("worktree.path", CREATE, "non-UTF8 path"))
+}
+
+/// Resolve the local remote-tracking default without a network request.
+pub fn default_base(dir: &Path) -> Option<String> {
+    let target = git(
+        dir,
+        "worktree.default",
+        BASE,
+        &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+    )
+    .ok()?;
+    if !target.starts_with("refs/remotes/origin/") {
+        return None;
+    }
+    base_commit(dir, &target).ok()?;
+    Some(target)
 }
 
 pub fn branches(dir: &Path) -> Option<Vec<(String, String)>> {
@@ -260,8 +277,13 @@ impl SessionHook for Worktree {
     fn id(&self) -> &'static str {
         ID
     }
-    fn remember(&self, value: &str) -> String {
-        if value == LOCAL { LOCAL } else { CURRENT }.into()
+    fn remember(&self, project: Option<&Path>, value: &str) -> String {
+        if value == LOCAL {
+            return LOCAL.into();
+        }
+        project
+            .and_then(default_base)
+            .unwrap_or_else(|| CURRENT.into())
     }
 
     fn prepare(&self, folder: &Path, value: Option<&str>) -> Result<Option<Binding>> {

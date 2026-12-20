@@ -9,7 +9,7 @@ pub trait SessionHook: Send {
     fn order(&self) -> i32 {
         0
     }
-    fn remember(&self, value: &str) -> String {
+    fn remember(&self, _project: Option<&Path>, value: &str) -> String {
         value.to_owned()
     }
     fn prepare(&self, folder: &Path, value: Option<&str>) -> Result<Option<Binding>>;
@@ -69,7 +69,7 @@ impl<S: Storage> Runtime<S> {
                 "first input already accepted",
             ));
         }
-        let choice = self.hook(&plugin)?.remember(&value);
+        let choice = self.hook(&plugin)?.remember(session.project(), &value);
         session.setup.options.insert(plugin.clone(), value);
         self.store.write(
             session.id,

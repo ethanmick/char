@@ -1,5 +1,6 @@
 //! Shared composition root for local clients. No window or terminal dependencies.
 mod server;
+mod views;
 mod worker;
 use char_api::{Failure, Result};
 use char_core::{Runtime, Storage};
@@ -16,6 +17,8 @@ pub use worker::{Handle, Owner};
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    #[serde(skip)]
+    pub ui_dir: Option<PathBuf>,
     pub default_harness: String,
     pub worktree_root: Option<PathBuf>,
     pub tick_ms: u64,
@@ -26,6 +29,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            ui_dir: None,
             default_harness: char_codex::ID.into(),
             worktree_root: None,
             tick_ms: 65,
@@ -102,7 +106,8 @@ pub fn open(home: &Path) -> Result<(Runtime<Sqlite>, Config)> {
     dir.recursive(true)
         .create(home)
         .map_err(|e| Failure::new("profile.create", "Choose a writable folder with --home.", e))?;
-    let config = config(home)?;
+    let mut config = config(home)?;
+    config.ui_dir = Some(home.join("ui"));
     let store = Sqlite::open(&home.join("char.sqlite3"))?;
     // Profiles created by the original CLI only recorded this in the native checkpoint.
     for s in store

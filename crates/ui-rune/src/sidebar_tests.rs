@@ -24,6 +24,7 @@ fn window(session: Session) -> Window {
     let runtime = routes.local;
     routes.names.push((runtime, "Local".into()));
     let catalog = Catalog {
+        views: vec![],
         runtime,
         default_harness: session.harness.clone(),
         harnesses: Default::default(),

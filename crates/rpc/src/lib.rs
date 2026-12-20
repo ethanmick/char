@@ -196,6 +196,7 @@ pub fn serve(socket: UnixStream, make: impl FnOnce() -> Result<Client>) -> Resul
             Request::Open(_) => "Open",
             Request::History(..) => "History",
             Request::Catalog => "Catalog",
+            Request::WatchViews { .. } => "WatchViews",
             Request::Browse(..) => "Browse",
             Request::Register(..) => "Register",
             Request::Create { .. } => "Create",

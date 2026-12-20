@@ -22,7 +22,7 @@ fn main() {
                 .current_dir(sdk)
                 .args(["ci", "--ignore-scripts", "--no-fund", "--no-audit"])
                 .status()
-                .expect("Install Node and npm to build the desktop SDK")
+                .expect("Install Node and npm to build the shared UI SDK")
                 .success()
         );
         std::fs::write(stamp, lock).unwrap();
@@ -32,7 +32,7 @@ fn main() {
             .current_dir(sdk)
             .args(["build.mjs", &std::env::var("OUT_DIR").unwrap()])
             .status()
-            .expect("Install Node to build the desktop SDK")
+            .expect("Install Node to build the shared UI SDK")
             .success()
     );
 }

@@ -1,4 +1,5 @@
 //! Phone client model. No window, transport implementation or embedded host.
+pub mod setup;
 use char_api::{
     Failure, Result,
     client::{RuntimeId, Uuid},
@@ -35,6 +36,7 @@ fn storage(e: impl ToString) -> Failure {
 }
 
 pub struct Phone {
+    views: setup::Catalog,
     pub chat: Chat,
     path: PathBuf,
     saved: Saved,
@@ -52,6 +54,7 @@ impl Phone {
             Err(e) => return Err(storage(e)),
         };
         Ok(Self {
+            views: setup::Catalog::default(),
             path,
             saved,
             chat: Chat::default(),
@@ -124,6 +127,7 @@ impl Phone {
         self.connector.forget(&host)?;
         self.save(next)?;
         self.active.remove(&id);
+        self.views.forget(id);
         self.chat.forget(id);
         Ok(())
     }
@@ -139,6 +143,7 @@ impl Phone {
         } else {
             None
         };
+        self.views.observe(&mut self.chat, id, &event);
         self.chat.apply(event);
         if opened.is_some()
             && opened == self.chat.selected

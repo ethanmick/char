@@ -78,6 +78,7 @@ impl Owner {
     ) -> Result<Self> {
         let id = runtime.storage().runtime_id()?;
         let mut worker = Worker {
+            views: views::Registry::new(config.ui_dir.as_deref()),
             runtime,
             id,
             default: config.default_harness.clone(),
@@ -146,10 +147,12 @@ impl Drop for Owner {
 }
 
 struct Observer {
+    views: Option<(String, u16)>,
     updates: Publisher,
     selected: Option<SessionId>,
 }
 struct Worker {
+    views: views::Registry,
     runtime: Runtime<Sqlite>,
     id: RuntimeId,
     default: String,
@@ -278,7 +281,21 @@ impl Worker {
                 }
                 Reply::Registered(self.register(&path)?)
             }
+            Request::WatchViews {
+                runtime,
+                platform,
+                sdk,
+                known,
+            } => {
+                if self.id != runtime {
+                    return Err(denied());
+                }
+                let bundles = self.views.bundles(&platform, sdk, &known);
+                self.observers.get_mut(&client).unwrap().views = Some((platform, sdk));
+                Reply::Views(bundles)
+            }
             Request::Catalog => Reply::Catalog(Catalog {
+                views: self.views.catalog(),
                 runtime: self.id,
                 default_harness: self.default.clone(),
                 harnesses: self.runtime.harnesses(),
@@ -302,6 +319,10 @@ impl Worker {
                                 .then(Vec::new)
                         })
                         .map(|branches| WorktreePicker {
+                            default_base: session
+                                .project()
+                                .and_then(worktree::default_base)
+                                .filter(|base| branches.iter().any(|(id, _)| id == base)),
                             plugin: worktree::ID.into(),
                             local: worktree::LOCAL.into(),
                             current: worktree::CURRENT.into(),
@@ -365,6 +386,7 @@ impl Worker {
     }
     fn run(&mut self, interval: Duration, rx: &mpsc::Receiver<Job>) -> Result<()> {
         let mut next = Instant::now() + interval;
+        let mut refresh = Instant::now();
         loop {
             match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
                 Ok(Job::Attach(id, updates)) => {
@@ -373,6 +395,7 @@ impl Worker {
                         Observer {
                             updates,
                             selected: None,
+                            views: None,
                         },
                     );
                 }
@@ -389,6 +412,20 @@ impl Worker {
                 }
                 Ok(Job::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            if Instant::now() >= refresh {
+                refresh = Instant::now() + Duration::from_secs(1);
+                if self.observers.values().any(|o| o.views.is_some()) && self.views.refresh() {
+                    for observer in self.observers.values() {
+                        if let Some((platform, sdk)) = &observer.views {
+                            observer.updates.push(Notice::Views(self.views.bundles(
+                                platform,
+                                *sdk,
+                                &[],
+                            )));
+                        }
+                    }
+                }
             }
             if Instant::now() >= next {
                 for update in self.runtime.tick()? {
