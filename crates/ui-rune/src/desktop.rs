@@ -29,8 +29,7 @@ pub struct Window {
     on_recovery: Option<Box<dyn FnOnce()>>,
     pub(crate) chat: Chat,
     pub(crate) transcript: crate::conversation::Cache,
-    pub(crate) disclosure_revision: u64,
-    pub(crate) expanded: std::collections::HashSet<String>,
+    pub(crate) disclosures: crate::shared::Disclosures,
     pub(crate) pane_id: String,
     panes: std::collections::HashMap<String, Window>,
     observer_epoch: u64,
@@ -70,6 +69,10 @@ fn is_draft_update(event: &Event) -> bool {
 }
 
 impl Window {
+    pub(crate) fn apply_chat_event(&mut self, event: Event) {
+        self.disclosures.apply(&mut self.chat, event);
+    }
+
     pub fn on_recovery(&mut self, callback: impl FnOnce() + 'static) {
         self.on_recovery = Some(Box::new(callback));
     }

@@ -317,7 +317,9 @@ fn reopening_a_bound_pane_resets_disclosures_when_previews_replace_details() {
         std::sync::Arc::new(Offline),
     );
     pane.chat.selected = Some(id);
-    pane.expanded.insert(format!("{id}/tool-1-read"));
+    pane.disclosures
+        .expanded
+        .insert(format!("{id}/tool-1-read"));
     pane.apply_chat_event(Event::Connected(Catalog {
         runtime,
         views: vec![],
@@ -339,8 +341,8 @@ fn reopening_a_bound_pane_resets_disclosures_when_previews_replace_details() {
         },
     ));
     assert_eq!(pane.chat.draft, "reconnected");
-    assert!(pane.expanded.is_empty());
-    assert_eq!(pane.disclosure_revision, 1);
+    assert!(pane.disclosures.expanded.is_empty());
+    assert_eq!(pane.disclosures.revision, 1);
 }
 
 #[test]

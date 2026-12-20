@@ -4,6 +4,10 @@ use char_api::Activity;
 use rune::{Color, Cx, El, TextStyle, auto_grow, col, el, icon, row};
 
 impl Conversation for Window {
+    fn disclosures(&mut self, key: &str) -> Option<(&mut Chat, &mut Disclosures)> {
+        let pane = self.pane_mut(key)?;
+        Some((&mut pane.chat, &mut pane.disclosures))
+    }
     fn chat(&mut self) -> &mut Chat {
         &mut self.chat
     }
