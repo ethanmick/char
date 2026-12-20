@@ -1,4 +1,4 @@
-.PHONY: ui-docs ui-agent ui-inspect ui-show ui-init ui-restore ui-types ios-demo dev dev-cli dev-ember dev-db ember ember-separate bench-sidebar sidebar sidebar-grouped sidebar-restore test-sidebar desktop cli build release test test-ui help remote ios ios-build ios-device ios-install
+.PHONY: ui-docs ui-agent ui-inspect ui-show ui-init ui-restore ui-types ios-demo dev dev-cli dev-ember dev-db ember ember-separate bench-sidebar sidebar sidebar-grouped sidebar-restore test-sidebar desktop cli build release test test-ui test-native-scroll help remote ios ios-build ios-device ios-install
 
 desktop: ## Build and run the desktop app
 	cargo run --locked -p char-desktop
@@ -71,6 +71,10 @@ endif
 test: ## Run all offline tests, including headless UI tests
 	cargo test --locked --workspace --all-features
 	npm --prefix packages/ui test
+
+test-native-scroll: ## Replay typing and scrolling in a temporary Mac window
+	cargo build --locked --release -p char-desktop -p char-ui-rune --features scripted,rune/tooling
+	./scripts/check-transcript-scroll "$${CARGO_TARGET_DIR:-target}/release/char-desktop"
 
 .PHONY: test-linux
 test-linux: ## Build the CLI and test the server and shared crates without the GUI or Node

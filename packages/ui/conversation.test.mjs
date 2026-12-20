@@ -24,9 +24,14 @@ function view(src, plugins = [], profile = {}) {
   return JSON.parse(JSON.stringify(op));
 }
 const standard = view(source);
+assert.equal(standard.presentation.nativeTools, true);
 assert.equal(standard.presentation.rows["2"], null);
 assert.deepEqual(standard.presentation.rows["3"], {body: [{type: "ToolRow"}]});
 assert.deepEqual(standard.presentation.rows["4"], {body: [{type: "ToolRow"}]});
+for (const prop of ["rollup={() => true}", "groupBy={() => 'group'}", "filter={() => false}", "parts={{ToolCall: () => null}}"]) {
+  const result = view(`import { Conversation } from "@char/ui"; export default () => <Conversation ${prop} />;`);
+  assert.equal(result.presentation.nativeTools, false, prop);
+}
 assert.equal(standard.presentation.rows["5"].body[0].format, "markdown");
 assert.equal(standard.presentation.rows["5"].body[1].type, "CopyMessage");
 assert.equal(standard.session, undefined);
@@ -56,6 +61,7 @@ const plugin = {id:"local.test",modules:{
   {id:"wrap",part:"conversation.assistantMessage",mode:"wrap",entry:"wrap.tsx"},
   {id:"filter",slot:"conversation.filter",entry:"filter.ts"}
 ]};
+assert.equal(view(source,[plugin]).presentation.nativeTools, false);
 const installed=view(source,[plugin],{replace:{"conversation.assistantBody":"local.test#agent"}}).presentation.rows;
 assert.equal(installed["3"],null);
 assert.equal(installed["5"].body[0].text,"Assistant");

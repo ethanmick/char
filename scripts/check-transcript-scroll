@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Replay mixed typing and wheel input on macOS. Inspect Rune geometry, not GPU pixels."""
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+
+
+def check(trace):
+    # Rune sends changed rectangles and removals only. Reconstruct the mounted
+    # rows even on frames that Metal superseded before presentation.
+    keys, rects, previous = {}, {}, {}
+    wheels = pending = jumps = moved = 0
+    for frame in map(json.loads, trace):
+        for node in frame.get("m", []):
+            keys[node["id"]] = node["nm"].split("/")[-1]
+        for i, _, y, _, h, *_ in frame.get("e", []):
+            rects[i] = (y, y + h)
+        for i in frame.get("g", []):
+            rects.pop(i, None)
+        count = sum(e.startswith("wheel ") for e in frame.get("ev", []))
+        wheels += count
+        pending += count
+        if not wheels or "present_ms" not in frame:
+            continue
+        if any(e.startswith("key Command") for e in frame.get("ev", [])):
+            break
+        top, bottom = next(r for i, r in rects.items() if keys[i] == "timeline")
+        rows = {i: y for i, (y, end) in rects.items()
+                if keys[i].startswith("row-item-") and y < bottom and end > top}
+        if not rows:
+            raise SystemExit(f"Empty timeline at {frame['t']} ms")
+        if previous:
+            shifts = [rows[i] - previous[i] for i in rows.keys() & previous.keys()]
+            # Allow two ticks for frame pacing, or more for batched input.
+            if not shifts or max(shifts) - min(shifts) > 2 or max(map(abs, shifts)) > 60 * max(2, pending) + 1:
+                jumps += 1
+            if shifts and abs(shifts[0]) > 1:
+                moved += 1
+        previous = rows
+        pending = 0
+    if wheels != 120 or moved < 20:
+        raise SystemExit(f"Incomplete native replay ({wheels} ticks, {moved} moving frames)")
+    print(f"{wheels} wheel ticks, {moved} moving frames, {jumps} discontinuities")
+    if jumps:
+        raise SystemExit("Unexpected transcript displacement during typing")
+
+
+def replay(binary, home):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CHAR_")}
+    env.update(CHAR_HOME=str(home), CHAR_WORKSPACE=str(home))
+    (home / "config.json").write_text(json.dumps({"default_harness": "local.scripted#harness"}))
+    # Have Char migrate a throwaway profile before seeding a mixed-height page.
+    subprocess.run([binary, "--tree", home / "initial.json", "--at", "0.5", "--realtime"],
+                   env=env, check=True, timeout=20)
+    db = home / "char.sqlite3"
+    with closing(sqlite3.connect(db)) as conn, conn:
+        session, = conn.execute("SELECT id FROM sessions").fetchone()
+        conn.execute("""UPDATE sessions SET setup='{"started":true}' WHERE id=?""", (session,))
+        for i in range(50):
+            kind = "user" if i == 0 else "assistant" if i % 10 == 9 else "tool"
+            text = "cargo test --workspace " * 13
+            if kind == "assistant":
+                text = "**Response**\n\n" + "sample *text* for testing wrapping " * 14 + "\n\n- One\n- Two"
+            conn.execute("INSERT INTO items(session,kind,body) VALUES(?,?,?)", (session, kind, text))
+
+    draft = ("abc defghijklmnop" * 4)[:60]
+    events = [dict(t=0.8, type="type", text=draft, every=0.047)]
+    events.extend(dict(t=0.85 + i * 0.0167, type="wheel", key="timeline", dy=60 if i < 60 else -60)
+                  for i in range(120))
+    events.append(dict(t=4, type="key", name="q", cmd=True))
+    script, trace = home / "events.json", home / "trace.jsonl"
+    script.write_text(json.dumps(events))
+    subprocess.run([binary, "--native", "--window-script", script, "--trace", trace, "--size", "1100x760"],
+                   env=env, check=True, timeout=20)
+    with closing(sqlite3.connect(db)) as conn:
+        if conn.execute("SELECT draft FROM sessions WHERE id=?", (session,)).fetchone() != (draft,):
+            raise SystemExit("The saved draft differs from the scripted input")
+    with trace.open() as frames:
+        check(frames)
+
+
+if __name__ == "__main__":
+    if sys.platform != "darwin":
+        raise SystemExit("This replay requires macOS Metal presentation timestamps")
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        replay(Path(sys.argv[1]).resolve(), Path(directory).resolve())
