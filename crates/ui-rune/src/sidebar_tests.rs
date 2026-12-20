@@ -194,3 +194,31 @@ fn cleanup_failure_updates_the_notice_without_appending_a_transcript_item() {
         );
     }
 }
+
+#[test]
+fn escape_leaves_details_in_other_panes_open() {
+    let mut w = window(session_data("Primary"));
+    w.chat.selected = Some(w.chat.threads[0].id);
+    let mut secondary = window(session_data("Secondary"));
+    let id = secondary.chat.threads[0].id;
+    let key = format!("input-{id}");
+    secondary.chat.selected = Some(id);
+    secondary.chat.global = Some(Failure::new("test.secondary", "Secondary error", "test"));
+    secondary.details = true;
+    w.panes.insert(key.clone(), secondary);
+    let mut rt = Runtime::new(w, view::render, (1100., 760.), Env::new(true, 1.));
+    rt.update(|w, tx| {
+        // An idle primary has nothing to dismiss in the other pane.
+        assert!(!w.key(&Key::Escape.into(), tx));
+        assert!(w.panes[&key].details);
+        w.chat.global = Some(Failure::new("test.primary", "Primary error", "test"));
+        w.details = true;
+        w.last_editor = Some(id.to_string());
+        assert!(w.key(&Key::Escape.into(), tx));
+        assert!(w.details);
+        assert!(!w.panes[&key].details);
+        // A subsequent Stop in the same editor also leaves the primary alone.
+        assert!(w.key(&Key::Escape.into(), tx));
+        assert!(w.details);
+    });
+}

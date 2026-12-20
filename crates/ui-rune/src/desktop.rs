@@ -386,16 +386,28 @@ impl Window {
         }
         if matches!(e.key, Key::Escape) {
             self.find_on_open = false;
+            // A notice can also belong to a read-only timeline without an editor.
+            // Only the focused notice or editor may consume Escape for Details.
+            let scope = tx
+                .focused_path()
+                .and_then(|path| {
+                    path.rsplit('/')
+                        .find_map(|part| part.strip_prefix("notices-"))
+                })
+                .map(str::to_owned)
+                .or_else(|| focused.as_ref().map(|id| format!("input-{id}")))
+                .unwrap_or_default();
+            if let Some(pane) = self.pane_mut(&scope)
+                && pane.details
+                && pane.chat.error().is_some()
+            {
+                pane.details = false;
+                return true;
+            }
         }
         match e.key {
             Key::Command('w') if self.background => tx.close_window(),
             Key::Command('q') | Key::Command('w') => tx.quit(),
-            Key::Escape if self.panes.values().any(|pane| pane.details) => {
-                for pane in self.panes.values_mut() {
-                    pane.details = false;
-                }
-            }
-            Key::Escape if self.details => self.details = false,
             Key::Escape if self.choosing => self.choosing = false,
             Key::Escape if self.drawer => self.drawer = false,
             Key::Escape if focused.is_some() => {
