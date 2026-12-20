@@ -88,11 +88,12 @@ choose **Retry** on the startup screen. The runtime must support one-session wor
 
 ### Upgrading conversation history
 
-The runtime upgrades its profile to [schema 5](crates/storage-sqlite/migrations/005.sql)
+The runtime upgrades its profile to [schema 6](crates/storage-sqlite/migrations/006.sql)
 on startup. Existing messages remain readable. Older runtime binaries cannot
 open an upgraded database. Use `make dev` to try the new workspace against an
-isolated copy before upgrading your everyday profile. Full tool metadata is
-available for new activity captured by a compatible runtime and harness.
+isolated copy before upgrading your everyday profile. For new calls, Char stores large tool inputs
+and outputs separately and loads them when you expand the row. Earlier calls
+can show only what the previous runtime saved.
 
 ### Customize the desktop workspace
 
