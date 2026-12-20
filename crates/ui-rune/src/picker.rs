@@ -12,7 +12,7 @@ pub(super) enum Picker {
     Folders(RuntimeId),
     Browse {
         runtime: RuntimeId,
-        path: TextEdit,
+        path: Box<TextEdit>,
         error: Option<Failure>,
         details: bool,
     },
@@ -90,7 +90,7 @@ impl Window {
                 && let Some((id, folders)) = &self.chat.browsing
                 && id == runtime
             {
-                *path = TextEdit::new(folders.path.display().to_string());
+                **path = TextEdit::new(folders.path.display().to_string());
             }
         }
     }
@@ -327,7 +327,7 @@ impl Picker {
                     } else {
                         w.picker = Some(Self::Browse {
                             runtime: id,
-                            path: TextEdit::default(),
+                            path: Box::default(),
                             error: None,
                             details: false,
                         });
@@ -370,7 +370,7 @@ impl Picker {
             .grow(1.)
             .min_w(0.)
             .on_edit_opt(|w: &mut Window| match &mut w.picker {
-                Some(Self::Browse { path, .. }) => Some(path),
+                Some(Self::Browse { path, .. }) => Some(path.as_mut()),
                 _ => None,
             })
             .on_input_change(|w: &mut Window, _| {

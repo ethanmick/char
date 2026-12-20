@@ -463,7 +463,7 @@ fn pending_command_preserves_browsed_directory_and_path_focus() {
     assert!(w.chat.pending());
     w.picker = Some(picker::Picker::Browse {
         runtime: id.runtime,
-        path: TextEdit::new("/remote".to_string()),
+        path: Box::new(TextEdit::new("/remote")),
         error: None,
         details: false,
     });
@@ -517,7 +517,7 @@ fn back_from_busy_notice_restores_the_latest_remote_listing_or_error() {
         w.chat.archive();
         w.picker = Some(picker::Picker::Browse {
             runtime: id.runtime,
-            path: TextEdit::new("/before"),
+            path: Box::new(TextEdit::new("/before")),
             error: None,
             details: false,
         });
