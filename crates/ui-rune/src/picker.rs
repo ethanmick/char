@@ -37,7 +37,7 @@ impl Window {
 
     pub(super) fn dismiss_picker(&mut self, tx: &mut Tx) {
         self.close_picker();
-        tx.focus("input", false);
+        self.focus_composer(tx);
         tx.instant();
     }
 

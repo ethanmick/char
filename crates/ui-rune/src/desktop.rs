@@ -224,7 +224,7 @@ impl Window {
         }
         // Search can start before the archive is acknowledged, while the
         // replacement is opening, or before its editor mounts.
-        let keep_search = self.find_on_open;
+        let keep_search = self.find_on_open || tx.focused() == Some("search");
         if opened || (!self.chat.pending() && !self.chat.loading()) {
             self.find_on_open = false;
         }
@@ -252,21 +252,32 @@ impl Window {
             }
             if keep_search {
                 tx.focus("search", false);
-            } else if self
-                .chat
-                .current()
-                .is_some_and(|t| t.session.setup.archived)
-            {
-                tx.focus("restore", false);
-            } else if opened && view::editable(self) {
-                // Archive progress temporarily unmounts the editor. Rune cancels
-                // this request on any newer click, key press or focus request.
-                tx.focus_when_shown("input", false);
             } else {
-                tx.focus("input", false);
+                self.focus_composer(tx);
             }
         }
         true
+    }
+
+    // A progress notice can temporarily replace the editor or Restore button.
+    // Rune cancels this request on the next user input or explicit focus change.
+    fn focus_composer(&self, tx: &mut Tx) {
+        let target = if self.chat.progress().is_some() {
+            "input"
+        } else if let Some(thread) = self.chat.current() {
+            if !self.chat.online() {
+                "reconnect"
+            } else if thread.session.setup.archived {
+                "restore"
+            } else {
+                "input"
+            }
+        } else if self.chat.multi() || self.chat.hosts.first().is_some_and(|h| h.online) {
+            "pick-workspace"
+        } else {
+            "reconnect"
+        };
+        tx.focus_when_shown(target, false);
     }
 
     fn preserve_search(&mut self) {
@@ -310,7 +321,7 @@ impl Window {
                         ))
                     }
                 }
-                tx.focus("input", false);
+                w.focus_composer(tx);
             },
         );
     }

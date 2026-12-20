@@ -719,45 +719,7 @@ fn only_keyboard_opens_follow_a_late_composer_trigger() {
         }
         rt.frame(0.4);
         rt.update(|w, _| {
-            let mut composer = View {
-                name: "Composer",
-                ..Default::default()
-            };
-            let mut trigger = Component {
-                kind: folder_button(),
-                style: Style::default(),
-            };
-            trigger.style.control = Some("folder".into());
-            assert!(composer.apply(Batch {
-                shortcuts: vec![],
-                generation: 1,
-                mount: true,
-                accepted: mpsc::channel().0,
-                ops: vec![
-                    Op::Create {
-                        id: 1,
-                        node: Component {
-                            kind: Widget::Region,
-                            style: Style::default()
-                        }
-                    },
-                    Op::Insert {
-                        parent: 0,
-                        id: 1,
-                        index: None
-                    },
-                    Op::Create {
-                        id: 2,
-                        node: trigger
-                    },
-                    Op::Insert {
-                        parent: 1,
-                        id: 2,
-                        index: None
-                    },
-                ],
-            }));
-            w.regions.insert("Composer", composer);
+            mount_composer_button(w, "folder", folder_button());
         });
         rt.frame(0.4);
         rt.frame(0.4);
@@ -773,4 +735,95 @@ fn only_keyboard_opens_follow_a_late_composer_trigger() {
         let owner = if clicked { "Sidebar-3" } else { "folder" };
         assert!((el("folder-picker").rect[0] - el(owner).rect[0]).abs() < 1.);
     }
+}
+
+#[test]
+fn closing_the_picker_waits_for_the_editor_or_restore_control() {
+    for archived in [false, true] {
+        let mut session = session_data("Chat");
+        session.setup.archived = archived;
+        let mut w = window(session);
+        w.chat.selected = Some(w.chat.threads[0].id);
+        w.regions.insert(
+            "Composer",
+            View {
+                name: "Composer",
+                generation: 1,
+                ..Default::default()
+            },
+        );
+        let mut rt = Runtime::new(w, view::render, (1100., 760.), Env::new(true, 1.));
+        rt.frame(0.);
+        rt.update(|w, tx| w.folder(tx));
+        rt.frame(0.1);
+        rt.key(Key::Escape.into());
+        rt.frame(0.1);
+        rt.update(|w, _| {
+            assert!(w.picker.is_none());
+            if !archived {
+                w.regions.remove("Composer");
+                return;
+            }
+            mount_composer_button(
+                w,
+                "restore",
+                Widget::Pressable {
+                    command: Some(Command::Restore),
+                    target: None,
+                    label: Some("Restore chat".into()),
+                    active: false,
+                    disabled: false,
+                },
+            );
+        });
+        rt.frame(0.1);
+        rt.update(|_, tx| {
+            assert_eq!(
+                tx.focused(),
+                Some(if archived { "restore" } else { "input" })
+            )
+        });
+    }
+}
+
+fn mount_composer_button(w: &mut Window, control: &str, kind: Widget) {
+    let mut composer = View {
+        name: "Composer",
+        ..Default::default()
+    };
+    let mut trigger = Component {
+        kind,
+        style: Style::default(),
+    };
+    trigger.style.control = Some(control.into());
+    assert!(composer.apply(Batch {
+        shortcuts: vec![],
+        generation: 1,
+        mount: true,
+        accepted: mpsc::channel().0,
+        ops: vec![
+            Op::Create {
+                id: 1,
+                node: Component {
+                    kind: Widget::Region,
+                    style: Style::default()
+                }
+            },
+            Op::Insert {
+                parent: 0,
+                id: 1,
+                index: None
+            },
+            Op::Create {
+                id: 2,
+                node: trigger
+            },
+            Op::Insert {
+                parent: 1,
+                id: 2,
+                index: None
+            },
+        ],
+    }));
+    w.regions.insert("Composer", composer);
 }
