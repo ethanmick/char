@@ -708,3 +708,58 @@ fn contributed_worktree_menus_apply_the_chosen_branch_and_return_focus() {
     );
     assert!(!root.join("worktrees").exists());
 }
+
+#[test]
+fn freehand_switch_retains_draft_and_reopens_multiline_prompt() {
+    let _frame = RENDER.lock().unwrap_or_else(|e| e.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    fs::write(root.join("config.json"), r#"{"embedded":true,"tick_ms":4}"#).unwrap();
+    let script = root.join("events.json");
+    let tree = root.join("tree.json");
+    fs::write(
+        &script,
+        json!([
+            {"t":0.05,"type":"move","key":"harness","wait_s":4},
+            {"t":0.16,"type":"ime","commit":"Keep this draft"},
+            {"t":0.35,"type":"tap","key":"harness"},
+            {"t":0.50,"type":"menu-pick","id":"local.freehand#harness"},
+            {"t":0.70,"type":"tap","key":"freehand-settings","wait_s":4},
+            {"t":0.90,"type":"tap","key":"system-prompt","wait_s":3},
+            {"t":1.00,"type":"key","name":"a","cmd":true},
+            {"t":1.14,"type":"ime","commit":"First line"},
+            {"t":1.24,"type":"key","name":"Enter"},
+            {"t":1.37,"type":"ime","commit":"Second line"},
+            {"t":1.48,"type":"tap","key":"save-settings"},
+            {"t":1.68,"type":"tap","key":"freehand-settings","wait_s":3}
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_char-desktop"))
+        .env_remove("CHAR_SAFE")
+        .env("CHAR_HOME", root)
+        .env("CHAR_WORKSPACE", root)
+        .arg("--script")
+        .arg(script)
+        .arg("--tree")
+        .arg(&tree)
+        .args(["--size", "1100x760", "--realtime", "--at", "2.1"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let data: Value = serde_json::from_slice(&fs::read(tree).unwrap()).unwrap();
+    assert!(
+        data["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["key"] == "system-prompt"
+                && e["text"] == "First line\nSecond line"
+                && e["rect"][3].as_f64().unwrap() > 250.)
+    );
+    let (rt, _) = char_host::open(root).unwrap();
+    let s = &rt.sessions().unwrap()[0];
+    assert_eq!(s.harness, "local.freehand#harness");
+    assert_eq!(rt.draft(s.id).unwrap(), "Keep this draft");
+}

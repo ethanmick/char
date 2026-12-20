@@ -30,6 +30,7 @@ impl Host {
     fn thread(&self, session: Session) -> Thread {
         let harness = match session.harness.as_str() {
             "local.scripted#harness" => "Scripted",
+            "local.freehand#harness" => "Freehand",
             "local.codex#harness" => "Codex",
             other => other,
         }
@@ -522,6 +523,27 @@ impl Chat {
             return Some("Opening chat…");
         }
         self.pending.get(&id)?.progress
+    }
+    pub fn local_session(&self) -> bool {
+        self.routes
+            .as_ref()
+            .is_some_and(|r| self.selected.is_some_and(|s| s.runtime == r.local))
+    }
+    pub fn supports(&self, id: &str) -> bool {
+        self.host().is_some_and(|h| h.harnesses.contains(id))
+    }
+    pub fn choose_harness(&mut self, value: &str) {
+        if self.supports(value)
+            && self
+                .current()
+                .is_some_and(|c| !c.session.setup.started && c.session.harness != value)
+        {
+            self.dismiss();
+            self.control(Command::Configure {
+                plugin: "char.harness".into(),
+                value: value.into(),
+            });
+        }
     }
     pub fn configure(&mut self, value: String) {
         if let Some(picker) = &self.worktree {

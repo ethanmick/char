@@ -16,6 +16,7 @@ import {
   StopButton,
   SendButton,
   HarnessLabel,
+  Menu,
   FolderButton,
   useRegion,
 } from "@char/ui";
@@ -30,9 +31,30 @@ function Editor() {
     </Box>
   );
 }
+function Harness() {
+  const { session } = useRegion();
+  const freehand = session?.harnessId === "local.freehand#harness";
+  if (!session?.chooseHarness && !(freehand && session?.freehandSettings)) return <HarnessLabel />;
+  const options: [string, string][] = [];
+  if (session.chooseHarness) {
+    options.push(["local.codex#harness", "Codex"], ["local.freehand#harness", "Freehand"]);
+  }
+  if (session.freehandSettings) {
+    options.push(["settings", "Freehand settings…"]);
+    if (freehand && session.billing === "ChatGPT plan") options.push(["usage", "Manage usage…"]);
+  }
+  return (
+    <Menu control="harness" command="harness" label={"Harness: " + session.harness}
+      help={freehand ? "Freehand settings · GPT-6.3 Astra High" : "Choose a harness"}
+      value={session.harnessId ?? ""} options={options}>
+      <Icon name="terminal" />
+      <Text color="ink" weight={510}>{session.harness}</Text>
+    </Menu>
+  );
+}
 const defaults = {
   "composer.leading": [
-    { id: "harness", component: HarnessLabel },
+    { id: "harness", component: Harness },
     { id: "separator", component: () => <Divider vertical /> },
     { id: "folder", component: FolderButton },
   ],
@@ -119,6 +141,18 @@ export default function ChatComposer() {
         <Part name="composer.Editor" fallback={Editor} />
         <Part name="composer.Toolbar" fallback={Controls} />
       </Composer>
+      {session.harnessId === "local.freehand#harness" && session.freehandSettings && (
+        <Row justify control="freehand-info">
+          <Pressable command="harness" target="settings" control="freehand-settings"
+            label="Freehand settings" px={8}>
+            <Text size={12}>GPT-6.3 Astra · High</Text>
+            <Text size={12}>·</Text>
+            <Text size={12} color="ink" weight={510}>
+              {session.connected ? (session.billing ?? "ChatGPT plan") : session.billing === "API credits" ? "Add API key…" : "Connect ChatGPT…"}
+            </Text>
+          </Pressable>
+        </Row>
+      )}
       <Slot name="composer.below" session={session} defaults={defaults} />
     </>
   );

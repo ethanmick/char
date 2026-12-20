@@ -321,6 +321,12 @@ impl Sqlite {
             )?;
         }
         match write {
+            Write::Harness(harness) => {
+                tx.execute(
+                    "UPDATE sessions SET harness=?2,setup_version=revision WHERE id=?1",
+                    params![id, harness],
+                )?;
+            }
             Write::Setup(_, preference) => {
                 tx.execute(
                     "UPDATE sessions SET setup_version=revision WHERE id=?1",
@@ -405,7 +411,7 @@ impl Sqlite {
                     add("assistant", text)?;
                 }
             }
-            Write::Checkpoint(_) => {}
+            Write::Checkpoint(_) | Write::Snapshot(_) => {}
             Write::Finish(_) | Write::Stop | Write::Failed { .. } => {
                 let status = match write {
                     Write::Stop => {
@@ -439,7 +445,16 @@ impl Sqlite {
                 )?;
             }
         }
-        if let Write::Checkpoint(archive) | Write::Finish(Some(archive)) = write {
+        if let Write::Snapshot(archive) = write {
+            tx.execute(
+                "DELETE FROM archives WHERE session=?1 AND format=?2",
+                params![id, archive.format],
+            )?;
+        }
+        if let Write::Checkpoint(archive)
+        | Write::Snapshot(archive)
+        | Write::Finish(Some(archive)) = write
+        {
             tx.execute(
                 "INSERT INTO archives(session,revision,format,data) VALUES (?1,?2,?3,?4)",
                 params![id, revision, archive.format, archive.bytes],

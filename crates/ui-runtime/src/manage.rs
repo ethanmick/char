@@ -68,6 +68,7 @@ impl Command {
         ("toggle", Self::Toggle),
         ("find", Self::Find),
         ("copy-path", Self::CopyPath),
+        ("harness", Self::Harness),
         ("configure", Self::Configure),
         ("prompt", Self::Prompt),
     ];

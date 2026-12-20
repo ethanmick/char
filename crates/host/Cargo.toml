@@ -16,6 +16,7 @@ char-worktree.workspace = true
 char-api.workspace = true
 char-core.workspace = true
 char-storage-sqlite.workspace = true
+char-freehand.workspace = true
 char-codex.workspace = true
 char-scripted = { workspace = true, optional = true }
 serde.workspace = true

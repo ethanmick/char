@@ -21,6 +21,7 @@ use std::{
 const HELP: &str = "Enter sends or steers. Ctrl+C stops.\nCtrl+K opens commands over a draft.
 Use /list to find an existing conversation.
 
+/freehand [title] Start a new Freehand chat
 /new [title]      Create a session in this folder
 /worktree [base]  Isolate this new chat at HEAD or a branch
 /local            Use this folder for this new chat
@@ -532,6 +533,13 @@ impl App {
             }
             "/details" => return Ok(Action::Show(Panel::Text(self.details.clone()))),
             "/quit" => return Ok(Action::Quit),
+            "/freehand" => {
+                self.create(
+                    Some(char_freehand::ID),
+                    if arg.is_empty() { "New session" } else { arg },
+                )?;
+                return Ok(Action::Opened);
+            }
             "/new" => {
                 self.create(None, if arg.is_empty() { "New session" } else { arg })?;
                 return Ok(Action::Opened);
@@ -778,9 +786,10 @@ fn run() -> Result<ExitCode> {
         let mut value = || args.next().ok_or_else(usage);
         match arg.as_str() {
             "--help" | "-h" => {
-                println!("Char · Codex with ChatGPT
+                println!("Char · Codex and Freehand
 
 char [--home DIR] [--share | --attach | --host NAME] [--workspace PATH_OR_ID] [--session ID] [--details]
+char freehand login|logout|api-key [--home DIR]
 char serve [--home DIR] [--share]
 char bind --session ID --workspace ABSOLUTE_PATH [--home DIR]
 char bridge [--home DIR]
@@ -832,6 +841,35 @@ char workspaces [--host NAME]
                 "Couldn’t run the desktop command. Install Char.app in Applications and try again.",
                 format!("Execute {desktop}: {error}"),
             ));
+        }
+        ["freehand", action] if opts.host.is_none() && !opts.attach => {
+            use char_freehand::{Mode, Settings, auth};
+            let dir = home.join("freehand");
+            let mut settings = Settings::load(&dir)?;
+            match *action {
+                "login" => {
+                    println!("Continue with ChatGPT in your browser.");
+                    auth::login(&dir, &std::sync::atomic::AtomicBool::new(false))?;
+                    settings.mode = Mode::ChatGPT;
+                    settings.save(&dir)?;
+                    println!(
+                        "Using ChatGPT plan. Manage usage at https://chatgpt.com/settings/usage"
+                    );
+                }
+                "logout" => auth::sign_out(&dir)?,
+                "api-key" if !io::stdin().is_terminal() => {
+                    let mut key = String::new();
+                    io::stdin().read_line(&mut key).map_err(io_failure)?;
+                    if key.trim().is_empty() {
+                        return Err(usage());
+                    }
+                    auth::set_key(&dir, &key)?;
+                    settings.mode = Mode::Api;
+                    settings.save(&dir)?;
+                    println!("Using OpenAI API credits.");
+                }
+                _ => return Err(usage()),
+            }
         }
         ["serve"] if opts.host.is_none() && !opts.attach => char_host::serve(&home, opts.share)?,
         ["bind"] if opts.host.is_none() && !opts.attach && !opts.share => {

@@ -213,6 +213,11 @@ impl Window {
         let session = current.map(|c| {
             let title = projected_title(c);
             json!({"id":c.id.to_string(),"number":c.id.session,"title":title,"harness":c.harness,
+                "harnessId":c.session.harness,
+                "chooseHarness":!c.session.setup.started && chat.supports(char_freehand::ID) && chat.supports("local.codex#harness"),
+                "freehandSettings":chat.local_session()&&self.freehand_dir().is_some()&&chat.supports(char_freehand::ID),
+                "connected":self.freehand_ready,
+                "billing":if self.freehand_api{"API credits"}else{"ChatGPT plan"},
                 "archived":archived,"activity":c.session.activity,"hasMessages":has_messages})
         });
         let state = match current {

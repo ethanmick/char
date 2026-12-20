@@ -9,6 +9,7 @@ declare module "@char/ui" {
     toggle: undefined;
     find: undefined;
     "copy-path": undefined;
+    harness: string;
     configure: string;
     prompt: string;
   }
@@ -18,6 +19,11 @@ declare module "@char/ui" {
     number: number;
     title: string;
     harness: string;
+    harnessId?: string;
+    chooseHarness?: boolean;
+    freehandSettings?: boolean;
+    connected?: boolean;
+    billing?: string;
     archived: boolean;
     activity: string;
     hasMessages: boolean;
@@ -69,7 +75,7 @@ declare module "@char/ui" {
   export const Divider: ComponentType<Style & { vertical?: boolean }>;
   export const Menu: ComponentType<
     Style & { label: string; value: string; options: [string, string][]; children?: ReactNode } & (
-        | { command: "configure" }
+        | { command: "configure" | "harness" }
         | { onChange: (id: string) => void }
       )
   >;

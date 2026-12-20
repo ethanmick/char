@@ -69,6 +69,12 @@ impl<S: Storage> Runtime<S> {
                 "first input already accepted",
             ));
         }
+        if plugin == "char.harness" {
+            self.harness(&value)?;
+            return self
+                .store
+                .write(session.id, session.activity, Write::Harness(&value));
+        }
         let choice = self.hook(&plugin)?.remember(session.project(), &value);
         session.setup.options.insert(plugin.clone(), value);
         self.store.write(
@@ -213,9 +219,12 @@ impl<S: Storage> Runtime<S> {
         let fresh = !session.setup.started;
         let result = (|| {
             self.prepare_session(&mut session)?;
-            let run = self
+            let mut run = self
                 .harness(&session.harness)?
                 .prepare(&session, input, archive)?;
+            if session.activity == Activity::Interrupted {
+                run.recover(&self.store, session.id)?;
+            }
             let rev = self.store.write(
                 session.id,
                 Activity::Running,

@@ -1,3 +1,5 @@
+#[path = "freehand.rs"]
+mod freehand;
 #[path = "regions.rs"]
 mod regions;
 #[path = "renderer.rs"]
@@ -42,6 +44,9 @@ pub struct Window {
     item_revision: Cell<u64>,
     projected_items: Cell<Option<u64>>,
     menu_shortcuts: Vec<char_ui_runtime::registry::Shortcut>,
+    settings: Option<freehand::Panel>,
+    freehand_api: bool,
+    freehand_ready: bool,
     input: TextEdit,
     search: TextEdit,
     find_on_open: bool,
@@ -93,6 +98,7 @@ impl Window {
                 self.input = TextEdit::new(chat.draft.clone());
                 self.input.focused = true;
                 self.chat = chat;
+                self.refresh_mode();
                 self.mount_views(handle.clone());
                 self.sidebar.sync(&self.chat, "", false, true, None);
                 self.worker = Some(thread::spawn(move || {
@@ -197,6 +203,7 @@ impl Window {
         }
         let opened = opening.is_some() && opening == self.chat.selected;
         if opened || configured {
+            self.refresh_mode();
             self.copied_path = false;
             self.details = false;
         }
@@ -348,6 +355,13 @@ impl Window {
     }
 
     fn key(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.settings.is_some() {
+            if matches!(e.key, Key::Escape) {
+                self.close_settings(tx);
+                return true;
+            }
+            return false;
+        }
         if !self.chat.connected() && !matches!(e.key, Key::Command('q' | 'w') | Key::Escape) {
             return false;
         }

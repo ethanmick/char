@@ -15,6 +15,7 @@ rune-kit-core = { git = "https://github.com/anomalyco/rune", rev = "82d76081efb5
 
 [target.'cfg(not(target_os = "ios"))'.dependencies]
 serde_json.workspace = true
+char-freehand.workspace = true
 rune = { git = "https://github.com/anomalyco/rune", rev = "82d76081efb52fc9091fcfa4eafec70ff7c6366f", features = ["native-file-dialog"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]

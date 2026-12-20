@@ -397,7 +397,7 @@ fn validate(node: &Component) -> Option<NodeKind> {
             ..
         } if !label.is_empty()
             && !options.is_empty()
-            && matches!(command, None | Some(Command::Configure)) =>
+            && matches!(command, None | Some(Command::Configure | Command::Harness)) =>
         {
             NodeKind::Row
         }
@@ -669,6 +669,19 @@ pub(super) fn dispatch(w: &mut Window, tx: &mut Tx, command: Command, target: &s
             {
                 tx.copy(path.display().to_string());
                 w.copied_path = true;
+            }
+        }
+        Command::Harness if online && !archived => {
+            if target == "settings" && w.chat.local_session() && w.chat.supports(char_freehand::ID)
+            {
+                w.open_settings();
+            } else if target == "usage" && w.chat.local_session() {
+                if let Err(e) = char_freehand::auth::open_url("https://chatgpt.com/settings/usage")
+                {
+                    w.warn(e)
+                }
+            } else if !busy {
+                w.chat.choose_harness(target)
             }
         }
         Command::Configure if online && !busy && !archived => {
