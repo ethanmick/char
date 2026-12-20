@@ -154,6 +154,7 @@ pub fn serve(socket: UnixStream, make: impl FnOnce() -> Result<Client>) -> Resul
                     "observe".into(),
                     "commands".into(),
                     "folders".into(),
+                    "start-worktree".into(),
                 ],
             },
         },
@@ -200,6 +201,7 @@ pub fn serve(socket: UnixStream, make: impl FnOnce() -> Result<Client>) -> Resul
             Request::Browse(..) => "Browse",
             Request::Register(..) => "Register",
             Request::Create { .. } => "Create",
+            Request::StartWorktree { .. } => "StartWorktree",
             Request::Command { .. } => "Command",
         };
         let body = match endpoint.call(request) {
@@ -278,6 +280,7 @@ struct Remote<W> {
     answers: mpsc::Receiver<(u64, Result<Answer>)>,
     next: std::cell::Cell<u64>,
     folders: bool,
+    start_worktree: bool,
 }
 impl<W: Write> Remote<W> {
     fn exchange(&self, method: Method) -> Result<Answer> {
@@ -300,6 +303,13 @@ impl<W: Write> Remote<W> {
 }
 impl<W: Write + Send> Endpoint for Remote<W> {
     fn call(&self, request: Request) -> Result<Reply> {
+        if !self.start_worktree && matches!(request, Request::StartWorktree { .. }) {
+            return Err(Failure::new(
+                "rpc.worktree.start",
+                "Update the running Char runtime before starting a worktree from Ember.",
+                "StartWorktree: owner lacks start-worktree capability",
+            ));
+        }
         if !self.folders && matches!(request, Request::Browse(..) | Request::Register(..)) {
             return Err(Failure::new(
                 "rpc.folders",
@@ -342,6 +352,7 @@ pub fn connect(
     });
     let mut remote = Remote {
         folders: false,
+        start_worktree: false,
         writer: Mutex::new(output),
         answers,
         next: std::cell::Cell::new(1),
@@ -363,6 +374,7 @@ pub fn connect(
     {
         return Err(incompatible());
     }
+    remote.start_worktree = capabilities.iter().any(|c| c == "start-worktree");
     remote.folders = capabilities.iter().any(|c| c == "folders");
     if expected.is_some_and(|id| id != runtime) {
         return Err(Failure::new(

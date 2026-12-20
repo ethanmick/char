@@ -1,10 +1,6 @@
 # Controlling a Mac mini session from two Macs
 
-Implementation proposal for [ADR 0003](README.md). Keep the laptop’s local runtime embedded while the same client controls a headless runtime on the Mini.
-
-## Starting point
-
-At `84cdf92`, the [desktop client API](../../../crates/api/src/client.rs) sends requests to one in-process worker. It uses bare session IDs, creates sessions from a local path and returns the session list with the selected session. The [worker](../../../crates/host/src/worker.rs) chooses or creates a session on connect, publishes to one observer and exits when its request channel disconnects. The [CLI](../../../apps/cli/src/main.rs) opens the profile and drives its own runtime directly.
+Implementation companion to [ADR 0003](README.md). The desktop, Ember and terminal find the local owner on demand. Install neither a login item nor a privileged daemon. The same client can also control a separately managed owner on the Mini.
 
 Share the typed operations across native and remote clients. Keep channel handles, callbacks, local filesystem paths and wire encoding behind their respective adapters. Make the owning process responsible for the work loop. Disconnecting an observer only releases that subscription.
 
@@ -32,13 +28,15 @@ Default new work to this Mac on first launch. After host selection, list the exi
 
 Return a consistent snapshot with the session revision, current run, pending request, draft version and a page of history. Subscribe from that revision. For the first implementation, refresh the snapshot on a gap or reconnect. A subscription that has already missed changes must signal a gap. Replay can be added later. Bound each observer’s queue and refresh slow viewers independently of execution.
 
-## 3. Expose the application through an optional server
+## 3. Attach or start locally
 
-Keep the application client independent of JSON-RPC. Its native implementation passes Rust values directly to the runtime. The remote implementation maps queries and commands to versioned JSON-RPC requests and observations to notifications. Return a receipt for accepted work and observe completion separately. Use a stable operation ID across retries even when the RPC request ID changes.
+[Discovery](../../../crates/host/src/background.rs) attempts a local handshake before spawning. The child starts in its own process group with independent standard streams and returns a startup result through a bounded wait on a private pipe. It acquires the profile lock before migrations, recovery or socket publication. A losing launcher retries discovery. A timed-out launch leaves an existing owner alone. Explicit `--attach` never starts a process.
 
-Offer the same server adapter in two places. An embedded owner can enable a private Unix socket for other clients while continuing to use native calls itself. The proposed `char serve` CLI entry point opens a profile, drives the same runtime and exposes the socket without a UI. Run it under OS supervision on the Mini so it survives terminal, window and SSH disconnects.
+The writer tracks live observers and active runs. Only their simultaneous absence permits idle shutdown. An approval is active work. The runtime ID is durable. An app upgrade takes effect for execution when the next owner starts. An embedded process uses the direct Rust endpoint internally and exposes the same typed application operations to other clients over JSON-RPC.
 
-Acquire the profile lock before starting a runtime. If another process holds it, attach to its verified endpoint or report that the profile is in use. Offer to retry or direct the user to enable sharing in the owning app. A client configured to attach to an existing server must never fall back to opening its own runtime when the server is offline.
+The local-only endpoint is `rpc/local.sock`. A remotely enabled owner binds `rpc/char.sock` instead, retaining compatibility with existing bridges. Local clients accept either endpoint. The SSH bridge and pairing command use only the latter. Keep the socket directory private to the owning OS account. Changing the remote-access setting requires restarting the owner. Clients never enable remote access on a running local-only owner.
+
+[Development launches](../../../scripts/dev) start with a fresh SQLite backup and a distinct runtime ID. The source connection pins a read transaction before copying. Test both an old schema and a live WAL with pending deliveries. Check that migration, recovery, draft edits and destructive SQL in the copy leave the source unchanged.
 
 ## 4. Connect over SSH
 
@@ -54,7 +52,7 @@ Store the schedule and its target on the Mini. A local trigger submits an event 
 
 Exercise the same queries, commands and observations in process, over the socket and through SSH. Compare the resulting state and verify identical permission checks.
 
-- Run the desktop and CLI separately with embedding alone. Verify local application calls work without a server, listener or JSON-RPC encoding. Enable sharing, attach a second client and verify the owner still uses native calls.
+- Race desktop and CLI startup. Verify both attach to one owner. Confirm bridge access fails until explicitly enabled and a phone needs its pairing key. Repeat using an embedded host and verify the owning client retains its direct call path.
 - Close an attached client and verify work continues. Quit the embedded owner and verify the endpoint disappears. Repeat with a headless owner and verify quitting both clients leaves the run active. Attempt a second profile open with sharing disabled and verify the lock prevents a second owner.
 - Open a large diff while a reply streams. Measure bytes crossing the application boundary. Scrolling should fetch visible ranges and bounded prefetch against a stable snapshot. Neither the complete patch nor the entire session history should appear in update notifications.
 
@@ -69,7 +67,7 @@ Then exercise the two-Mac workflow with a persistent server on the Mini.
 
 ## Implemented client surface
 
-Milestones 1–4 provide an embedded owner, opt-in sharing, a foreground server
+Milestones 1–4 provide automatic background ownership, optional embedding, opt-in remote access, a foreground server
 and the SSH connector. [Setup instructions](../../../README.md#run-sessions-on-another-machine)
 cover both Macs and Linux. Scheduling and OS service management remain deferred.
 

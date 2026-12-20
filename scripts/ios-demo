@@ -39,10 +39,10 @@ printf '{"default_harness":"local.scripted#harness","workspaces":["%s/example"]}
 owner=$!
 trap 'kill "$owner" 2>/dev/null || true' EXIT
 for i in {1..100}; do
-    if [[ -S "$home/rpc/char.sock" ]]; then break; fi
+    if [[ -S "$home/rpc/local.sock" ]]; then break; fi
     sleep 0.1
 done
-[[ -S "$home/rpc/char.sock" ]] || { echo 'Demo runtime did not start.' >&2; exit 1; }
+[[ -S "$home/rpc/local.sock" ]] || { echo 'Demo runtime did not start.' >&2; exit 1; }
 printf '{"hosts":[{"name":"Demo","runtime":"%s","connector":"socket","destination":"","executable":""}],"recent":[]}' \
     "$(cat "$home/rpc/runtime")" > "$home/phone/phone.json"
 xcrun simctl install "$device" "$target/aarch64-apple-ios-sim/Char.app"

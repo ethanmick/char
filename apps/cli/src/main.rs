@@ -47,6 +47,7 @@ struct App {
     // the terminal or batch output loop.
     drained: Vec<Update>,
     _listener: Option<char_host::Listener>,
+    local_workspace: bool,
     owner: Option<char_host::Owner>,
     host: Option<String>,
     id: SessionId,
@@ -194,7 +195,13 @@ impl App {
         } else if opts.attach {
             char_host::attach(home)?
         } else {
+            #[cfg(not(test))]
             let local = char_host::local(home, &folder, opts.share)?;
+            #[cfg(test)]
+            let local = {
+                let (runtime, cfg) = char_host::open(home)?;
+                char_host::embed(home, &folder, runtime, cfg, opts.share)?
+            };
             tick_ms = local.config.tick_ms;
             listener = local.listener;
             owner = local.owner;
@@ -311,11 +318,12 @@ impl App {
             drained: vec![],
             details: "No errors this run.".into(),
             _listener: listener,
+            local_workspace: opts.host.is_none() && !opts.attach,
             owner,
             tick_ms,
             host: opts.host.clone(),
         };
-        if app.id == 0 && app.owner.is_some() {
+        if app.id == 0 && app.local_workspace {
             app.create(None, "First session")?;
         }
         Ok(app)
@@ -329,7 +337,7 @@ impl App {
     }
     fn select(&mut self, id: SessionId) -> Result<()> {
         let snapshot = self.client.open(id)?;
-        if self.owner.is_none()
+        if !self.local_workspace
             && let Some(w) = self
                 .catalog
                 .workspaces
@@ -461,7 +469,7 @@ impl App {
             return Err(char_host::unbound(self.id));
         }
         if matches!(command, Command::Submit(_))
-            && self.owner.is_some()
+            && self.local_workspace
             && self.current()?.project() != Some(self.workspace.path.as_path())
         {
             return Err(Failure::new(
@@ -764,7 +772,7 @@ fn run() -> Result<ExitCode> {
                 println!("Char · Codex with ChatGPT
 
 char [--home DIR] [--share | --attach | --host NAME] [--workspace PATH_OR_ID] [--session ID] [--details]
-char serve [--home DIR]
+char serve [--home DIR] [--share]
 char bind --session ID --workspace ABSOLUTE_PATH [--home DIR]
 char bridge [--home DIR]
 char pair DEVICE_KEY [--host ADDRESS] [--port PORT] [--home DIR] [--host-key PATH]
@@ -798,7 +806,7 @@ char workspaces [--host NAME]
     }
     let words: Vec<_> = positional.iter().map(String::as_str).collect();
     match words.as_slice() {
-        ["serve"] if opts.host.is_none() => char_host::serve(&home)?,
+        ["serve"] if opts.host.is_none() && !opts.attach => char_host::serve(&home, opts.share)?,
         ["bind"] if opts.host.is_none() && !opts.attach && !opts.share => {
             let id = opts.session.ok_or_else(usage)?;
             let path = Path::new(opts.workspace.as_deref().ok_or_else(usage)?);
@@ -833,12 +841,15 @@ char workspaces [--host NAME]
             }
         }
         ["workspaces"] => {
-            let client = if let Some(name) = opts.host {
-                char_host::remote(Directory::load(&home)?.get(&name)?)?
+            let catalog = if let Some(name) = opts.host {
+                char_host::remote(Directory::load(&home)?.get(&name)?)?.catalog()?
+            } else if opts.attach {
+                char_host::attach(&home)?.catalog()?
             } else {
-                char_host::attach(&home)?
+                let local = char_host::local(&home, Path::new("."), opts.share)?;
+                local.client.catalog()?
             };
-            for workspace in client.catalog()?.workspaces {
+            for workspace in catalog.workspaces {
                 println!("{}  {}", workspace.id.workspace, workspace.path.display())
             }
         }
@@ -855,6 +866,9 @@ char workspaces [--host NAME]
     Ok(ExitCode::SUCCESS)
 }
 fn main() -> ExitCode {
+    if char_host::runtime_entry() {
+        return ExitCode::SUCCESS;
+    }
     run().unwrap_or_else(|e| {
         eprintln!("{e}");
         if env::args_os().any(|arg| arg == "--details") {

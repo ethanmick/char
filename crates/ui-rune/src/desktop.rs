@@ -7,13 +7,23 @@ use char_chat::{Chat, Driver, Event, ThreadDisplay};
 use rune::{AppSpec, FileDialogOptions, Key, KeyEvent, TextEdit, Tx};
 use std::{cell::Cell, thread, time::Duration};
 
-type Start = fn() -> Result<(Chat, Driver)>;
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum Profile {
+    #[default]
+    Standard,
+    Separate,
+}
+
+type Start = Box<dyn Fn(Profile) -> Result<(Chat, Driver)> + Send>;
 
 // Tx::open_folder compiles even without a native picker. Require it in every desktop build.
 const _: fn() -> rune::FileDialogs = rune::FileDialogs::native;
 
 #[derive(Default)]
-struct Window {
+pub struct Window {
+    background: bool,
+    profile: Profile,
+    on_recovery: Option<Box<dyn FnOnce()>>,
     chat: Chat,
     input: TextEdit,
     search: TextEdit,
@@ -34,6 +44,14 @@ struct Window {
 }
 
 impl Window {
+    pub fn on_recovery(&mut self, callback: impl FnOnce() + 'static) {
+        self.on_recovery = Some(Box::new(callback));
+    }
+
+    pub fn warn(&mut self, error: Failure) {
+        self.chat.global = Some(error);
+    }
+
     fn sync_sidebar(&mut self) {
         self.sidebar.sync(
             &self.chat,
@@ -46,11 +64,11 @@ impl Window {
     }
 
     fn connect(&mut self) {
-        let (Some(start), Some(handle)) = (self.start, self.handle.clone()) else {
+        let (Some(start), Some(handle)) = (self.start.as_ref(), self.handle.clone()) else {
             return;
         };
         self.details = false;
-        match start() {
+        match start(self.profile) {
             Ok((chat, driver)) => {
                 self.input = TextEdit::new(chat.draft.clone());
                 self.input.focused = true;
@@ -73,8 +91,38 @@ impl Window {
         }
     }
 
+    fn separate(&mut self, tx: &mut Tx) {
+        if !self.can_separate() {
+            return;
+        }
+        self.profile = Profile::Separate;
+        // Never load the primary profile's local code in another profile.
+        self.override_path = None;
+        self.retry(tx);
+    }
+
+    fn can_separate(&self) -> bool {
+        self.background
+            && !self.chat.connected()
+            && self.profile == Profile::Standard
+            && self
+                .chat
+                .global
+                .as_ref()
+                .is_some_and(|e| e.site == "ember.profile.busy")
+    }
+
     fn retry(&mut self, tx: &mut Tx) {
+        if self.chat.connected() {
+            return;
+        }
         self.connect();
+        if self.chat.connected()
+            && let Some(ready) = self.on_recovery.take()
+        {
+            ready();
+            return;
+        }
         if self.chat.current().is_some() {
             tx.focus("input", false);
         }
@@ -256,6 +304,7 @@ impl Window {
                 self.drawer = self.narrow.get();
                 tx.focus("search", false);
             }
+            Key::Command('w') if self.background => tx.close_window(),
             Key::Command('q') | Key::Command('w') => tx.quit(),
             Key::Escape if self.details => self.details = false,
             Key::Escape if self.choosing => self.choosing = false,
@@ -272,7 +321,16 @@ impl Window {
     }
 }
 
-pub fn run(start: Start, override_path: Option<std::path::PathBuf>) {
+pub fn run(start: fn() -> Result<(Chat, Driver)>, override_path: Option<std::path::PathBuf>) {
+    workspace(move |_| start(), override_path, None).run();
+}
+
+/// The shell decides whether closing this window also quits the application.
+pub fn workspace(
+    start: impl Fn(Profile) -> Result<(Chat, Driver)> + Send + 'static,
+    override_path: Option<std::path::PathBuf>,
+    background: Option<Profile>,
+) -> rune::App<Window> {
     let spec = AppSpec {
         min_size: Some((580., 440.)),
         on_key: Some(Window::key),
@@ -280,7 +338,9 @@ pub fn run(start: Start, override_path: Option<std::path::PathBuf>) {
     };
     let app = rune::App::new(spec);
     let mut state = Window {
-        start: Some(start),
+        background: background.is_some(),
+        profile: background.unwrap_or_default(),
+        start: Some(Box::new(start)),
         override_path,
         handle: Some(app.handle()),
         ..Window::default()
@@ -304,5 +364,4 @@ pub fn run(start: Start, override_path: Option<std::path::PathBuf>) {
                 cleanup.finish();
             });
         })
-        .run();
 }

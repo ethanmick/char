@@ -240,6 +240,20 @@ impl Sqlite {
         write: Write<'_>,
     ) -> rusqlite::Result<i64> {
         let tx = self.db.transaction()?;
+        if let Write::Begin {
+            create: Some(new), ..
+        } = write
+        {
+            // A conflicting ID must fail the entire transaction, never update another session.
+            let folder = new
+                .project()
+                .and_then(Path::to_str)
+                .ok_or(rusqlite::Error::InvalidQuery)?;
+            tx.execute(
+                "INSERT INTO sessions(id,harness,title,workspace) VALUES (?1,?2,?3,?4)",
+                params![id, new.harness, new.title, folder],
+            )?;
+        }
         let revision = tx.query_row(
             "UPDATE sessions SET activity=?2,revision=revision+1 WHERE id=?1 RETURNING revision",
             params![id, label(state)],
@@ -251,7 +265,7 @@ impl Sqlite {
                 params![id, kind, text],
             )
         };
-        if let Write::Begin(_, setup, _) | Write::Setup(setup, _) = write {
+        if let Write::Begin { setup, .. } | Write::Setup(setup, _) = write {
             let encoded = serde_json::to_string(setup)
                 .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
             tx.execute(
@@ -276,7 +290,7 @@ impl Sqlite {
                     params![id, text],
                 )?;
             }
-            Write::Begin(input, _, receipt) => {
+            Write::Begin { input, receipt, .. } => {
                 if let Some(r) = receipt {
                     Self::record(&tx, r, id, revision)?;
                 }
@@ -391,6 +405,24 @@ impl Storage for Sqlite {
                 "different intent for operation ID",
             )),
         }
+    }
+    fn plan(&self, harness: &str, title: &str, folder: &Path) -> Result<Session> {
+        let path = folder.to_str().ok_or_else(|| {
+            Failure::new(
+                "sqlite.folder",
+                "Choose a folder with a readable name.",
+                "Plan session: non-UTF8 path",
+            )
+        })?;
+        self.db
+            .query_row(
+                "SELECT coalesce(max(id),0)+1,?1,?2,'idle',0,?3,NULL,0,NULL,NULL,
+                json_object('options',json((SELECT json_group_object(plugin,value)
+                    FROM project_options WHERE project=?3))),0 FROM sessions",
+                params![harness, title, path],
+                session,
+            )
+            .map_err(database("sqlite.plan"))
     }
     fn create_once(
         &mut self,
@@ -577,7 +609,12 @@ mod tests {
         let rev = db.write(
             id,
             Activity::Running,
-            Write::Begin(&input, &Default::default(), None),
+            Write::Begin {
+                input: &input,
+                setup: &Default::default(),
+                receipt: None,
+                create: None,
+            },
         )?;
         db.db
             .execute_batch(

@@ -326,15 +326,18 @@ fn partial_override_keeps_native_selection_and_the_inherited_controls() {
 fn native_scroll_replaces_the_mounted_range_in_a_large_list() {
     let ui = render_sidebar(
         json!([
+            // Only the mounted TSX fixture has this control. The native
+            // startup placeholder also has New chat and Search.
+            {"t":0.1,"type":"move","key":"archive-filter","wait_s":3},
             {"t":0.2,"type":"scroll","x":130,"y":300,"dy":-3800,"dur":0.4}
         ]),
         Some(
             r#"
         import React from "react";
-        import { ChatSidebar, VirtualList, Text } from "@char/ui";
+        import { ArchiveFilter, ChatSidebar, VirtualList, Text } from "@char/ui";
         const items=Array.from({length:5000},(_,i)=>String(i));
         function List(){return <VirtualList items={items} itemKey={s=>s} renderItem={s=><Text>{"Line "+s}</Text>}/>}
-        export default props=><ChatSidebar {...props} parts={{SessionList:List}}/>
+        export default props=><ChatSidebar {...props} parts={{SessionList:List,Heading:ArchiveFilter}}/>
     "#,
         ),
     );
@@ -347,4 +350,228 @@ fn native_scroll_replaces_the_mounted_range_in_a_large_list() {
         |e| e["text"] == "Line 105" && (160.0..700.0).contains(&e["rect"][1].as_f64().unwrap())
     ));
     assert!(!lines.iter().any(|e| e["text"] == "Line 0"));
+}
+
+fn ember(home: &std::path::Path, project: &std::path::Path, events: Value) -> Vec<Value> {
+    let script = home.join("events.json");
+    let tree = home.join("ember.json");
+    fs::write(
+        home.join("config.json"),
+        json!({"default_harness":char_scripted::ID,"tick_ms":2}).to_string(),
+    )
+    .unwrap();
+    fs::write(&script, events.to_string()).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_char-desktop"))
+        .env_remove("CHAR_SAFE")
+        .env("CHAR_SHELL", "ember")
+        .env("CHAR_HOME", home)
+        .env("CHAR_WORKSPACE", project)
+        .args(["--window", "ember", "--size", "390x118", "--script"])
+        .arg(script)
+        .arg("--tree")
+        .arg(&tree)
+        .args(["--realtime", "--at", "1.6"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let frame: Value = serde_json::from_slice(&fs::read(tree).unwrap()).unwrap();
+    assert_eq!(
+        frame["viewport"][0], 390.0,
+        "sending and expanding Details must preserve the panel width"
+    );
+    let elements = frame["elements"].as_array().unwrap();
+    let hide = elements.iter().find(|e| e["key"] == "hide").unwrap();
+    let rect = &hide["rect"];
+    assert!(rect[0].as_f64().unwrap() + rect[2].as_f64().unwrap() <= 390.);
+    elements.clone()
+}
+
+#[test]
+fn ember_keeps_the_workspace_draft_and_starts_each_chat_in_its_own_checkout() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let path = repo.path().canonicalize().unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["commit", "--allow-empty", "-qm", "first"],
+    ] {
+        let status = Command::new("git")
+            .current_dir(&path)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.org",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    let draft = {
+        let (mut host, _) = char_host::open(home.path()).unwrap();
+        let draft = host
+            .create_in(char_scripted::ID, "Prior chat", Some(&path))
+            .unwrap();
+        host.dispatch(draft.id, char_api::Command::SaveDraft("Untouched".into()))
+            .unwrap();
+        draft.id
+    };
+    let ui = ember(
+        home.path(),
+        &path,
+        json!([
+          {"t":0.08,"type":"type","text":"First request","every":0.005},
+          {"t":0.2,"type":"key","name":"Enter"},
+          {"t":0.22,"type":"ime","commit":"While starting"},
+          {"t":0.24,"type":"key","name":"Enter"},
+          {"t":0.4,"type":"move","key":"started","wait_s":4},
+          {"t":0.45,"type":"tap","key":"workspace"},
+          {"t":0.68,"shortcut":"ctrl+shift+space"},
+          {"t":0.85,"type":"type","text":"Second request","every":0.005},
+          {"t":1,"type":"tap","key":"dispatch"},
+          {"t":1.2,"type":"move","key":"started","wait_s":4}
+        ]),
+    );
+    assert!(
+        ui.iter()
+            .any(|e| e["key"] == "request" && e["focused"] == true && e["text"] == "")
+    );
+    let host = char_host::attach(home.path()).unwrap();
+    assert_eq!(host.open(draft).unwrap().draft, "Untouched");
+    let catalog = host.catalog().unwrap();
+    let sessions = catalog.sessions;
+    assert_eq!(sessions.len(), 4);
+    let mut checkouts = std::collections::HashSet::new();
+    for (s, request) in sessions
+        .iter()
+        .zip(["Second request", "While starting", "First request"])
+    {
+        assert_eq!(s.project(), Some(path.as_path()));
+        let dir = s.workspace.as_ref().unwrap();
+        assert_ne!(dir, &path);
+        assert!(dir.join(".git").is_file() && checkouts.insert(dir));
+        let items = host.page(s.id, None, 10).unwrap().items;
+        assert_eq!(items[0].text, request);
+        assert_eq!(items[1].kind, char_api::Kind::Assistant);
+    }
+    let next = host
+        .create(
+            host.register(&path).unwrap().id,
+            char_scripted::ID,
+            "Normal chat",
+            char_api::client::Uuid::new_v4(),
+        )
+        .unwrap();
+    assert!(
+        !host
+            .open(next.session)
+            .unwrap()
+            .session
+            .setup
+            .options
+            .contains_key(char_host::worktree::ID)
+    );
+}
+
+#[test]
+fn ember_never_falls_back_to_local_and_preserves_text_on_failure() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let ui = ember(
+        home.path(),
+        project.path(),
+        json!([
+          {"t":0.1,"type":"type","text":"Keep my input","every":0.005},
+          {"t":0.25,"type":"key","name":"Enter"},
+          {"t":0.5,"type":"move","key":"details","wait_s":4},
+          {"t":0.6,"type":"key","name":"Enter"},
+          {"t":0.9,"type":"tap","key":"details","wait_s":4}
+        ]),
+    );
+    assert!(
+        ui.iter()
+            .any(|e| e["key"] == "request" && e["text"] == "Keep my input")
+    );
+    assert!(ui.iter().any(|e| e["key"] == "copy-report"));
+    let host = char_host::attach(home.path()).unwrap();
+    assert!(
+        host.catalog()
+            .unwrap()
+            .sessions
+            .iter()
+            .all(|s| !s.setup.started)
+    );
+    assert_eq!(
+        host.catalog().unwrap().sessions.len(),
+        1,
+        "only the initial workspace chat should remain after two failures"
+    );
+}
+
+#[test]
+fn ember_opens_a_separate_profile_only_after_an_explicit_choice() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let project = tempfile::tempdir().unwrap();
+    let (owner, _) = char_host::open(home).unwrap();
+    let separate = home.join("ember");
+    let launch = |shell: &str, events: Value| {
+        let script = home.join("events.json");
+        let tree = home.join("workspace.json");
+        fs::write(&script, events.to_string()).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_char-desktop"))
+            .env_remove("CHAR_SAFE")
+            .env("CHAR_HOME", home)
+            .env("CHAR_WORKSPACE", project.path())
+            .env("CHAR_SHELL", shell)
+            .args(["--window", "workspace", "--size", "580x440", "--script"])
+            .arg(script)
+            .arg("--tree")
+            .arg(&tree)
+            .args(["--realtime", "--at", "0.6"])
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        serde_json::from_slice::<Value>(&fs::read(tree).unwrap()).unwrap()["elements"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+
+    let busy = launch(
+        "ember",
+        json!([
+            {"t":0.1,"type":"tap","key":"retry"},
+            {"t":0.25,"type":"tap","key":"details"}
+        ]),
+    );
+    assert!(busy.iter().any(|e| e["key"] == "separate"));
+    assert!(busy.iter().any(|e| e["key"] == "copy-report"));
+    assert!(busy.iter().any(|e| {
+        e["text"]
+            .as_str()
+            .is_some_and(|s| s.contains("ember.profile.busy") && s.contains("server.socket"))
+    }));
+    assert!(!separate.exists());
+
+    let recovered = launch("ember", json!([{"t":0.1,"type":"tap","key":"separate"}]));
+    assert!(recovered.iter().any(|e| e["text"] == "Ember profile"));
+    assert!(recovered.iter().any(|e| e["key"] == "input"));
+    assert!(owner.sessions().unwrap().is_empty());
+    assert!(separate.join("char.sqlite3").is_file());
+    let reopened = launch("ember-separate", json!([]));
+    assert!(reopened.iter().any(|e| e["text"] == "Ember profile"));
+    let other = char_host::attach(&separate).unwrap();
+    let sessions = other.catalog().unwrap().sessions;
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(
+        sessions[0].project(),
+        Some(project.path().canonicalize().unwrap().as_path())
+    );
+    assert!(owner.sessions().unwrap().is_empty());
 }

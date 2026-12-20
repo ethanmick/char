@@ -3,4 +3,4 @@
 mod desktop;
 pub mod shared;
 #[cfg(not(target_os = "ios"))]
-pub use desktop::run;
+pub use desktop::{Profile, Window, run, workspace};

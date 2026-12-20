@@ -252,6 +252,34 @@ fn errors<W: Conversation>(
     dismiss: bool,
     t: &Theme,
 ) -> El {
+    let action = if reload {
+        Some(
+            t.button("reload", "Reload host draft")
+                .px(8.)
+                .child(label("Reload draft", 13., 550., t.ink))
+                .on_press(|w: &mut W| w.chat().reload()),
+        )
+    } else if dismiss {
+        Some(
+            t.icon_button("dismiss", "Dismiss", &g::CLOSE)
+                .on_press(|w: &mut W| {
+                    w.chat().dismiss();
+                    w.hide_details();
+                }),
+        )
+    } else {
+        None
+    };
+    failure_notice(error, details, t, |w: &mut W, _| w.toggle_details(), action)
+}
+
+pub fn failure_notice<W: 'static>(
+    error: Option<&char_api::Failure>,
+    details: bool,
+    t: &Theme,
+    toggle: fn(&mut W, &mut Tx),
+    action: Option<El>,
+) -> El {
     let mut n = col().key("notices").w_full().gap(7.);
     let panel = || col().radius(13.).padding(12.).gap(6.).fill(t.rail);
     if let Some(e) = error {
@@ -268,22 +296,10 @@ fn errors<W: Conversation>(
                 t.button("details", "Details")
                     .px(8.)
                     .child(label("Details", 13., 550., t.ink))
-                    .on_press(|w: &mut W| w.toggle_details()),
+                    .on_press(toggle),
             );
-        if reload {
-            bar = bar.child(
-                t.button("reload", "Reload host draft")
-                    .px(8.)
-                    .child(label("Reload draft", 13., 550., t.ink))
-                    .on_press(|w: &mut W| w.chat().reload()),
-            );
-        } else if dismiss {
-            bar = bar.child(t.icon_button("dismiss", "Dismiss", &g::CLOSE).on_press(
-                |w: &mut W| {
-                    w.chat().dismiss();
-                    w.hide_details();
-                },
-            ));
+        if let Some(action) = action {
+            bar = bar.child(action);
         }
         let mut card = panel().child(bar);
         if details {

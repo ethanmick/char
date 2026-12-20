@@ -20,13 +20,18 @@ Run `make help` in the repository root to list commands.
 | Command | Result |
 | --- | --- |
 | `make desktop` | Build and launch the desktop app |
+| `make ember` | Start the macOS menu-bar shell for the main Char checkout |
+| `make ember-separate` | Run Ember alongside Char with a separate, persistent chat history |
+| `make dev` | Launch desktop on a fresh copy of your current database |
+| `make dev-cli`, `make dev-ember` | Launch the CLI or Ember on a fresh copy |
+| `make dev-db` | Print a fresh database path before migrations |
 | `make cli` | Build and launch the terminal app |
 | `make ios` | Build, install and launch on a booted iPhone simulator |
 | `make ios-demo` | Try live JSX and Git worktrees with a temporary scripted runtime in a booted iPhone simulator |
 | `make ios-build` | Build the simulator bundle |
 | `make ios-device` | Build and sign the iPhone app without a connected phone |
 | `make ios-install` | Build, sign and install on a connected iPhone |
-| `make remote` | Run the foreground application server for the current profile |
+| `make remote` | Run the foreground server with SSH bridge access |
 | `make build` | Build the workspace without launching either app |
 | `make test` | Run all offline tests, including the headless UI tests |
 | `make test-ui` | Run only the headless desktop tests |
@@ -43,13 +48,40 @@ and the TSX transformer. It runs without Node or a browser.
 - Type immediately. Return sends, Shift+Return adds a line, and a follow-up during a reply steers it. Use Stop or Esc to interrupt.
 - ⌘N starts a chat in the current folder. ⌘O or the folder control starts a chat in a different folder. Set `CHAR_WORKSPACE` to choose the launch folder explicitly.
 - ⌘B toggles the sidebar and ⌘F searches chat titles. Switching chats keeps other work running.
-- When another app owns the profile, enable sharing there or close it and click Retry.
+- Desktop, Ember and the CLI automatically use the same local runtime. If an older Char has the profile locked, let its work finish, quit it once and retry.
 
 The [desktop entry point](apps/desktop/src/main.rs) connects the [local host](crates/host/src/worker.rs)
 to the [chat workspace](plugins/workspaces/chat/src/lib.rs) through [typed requests and events](crates/api/src/client.rs).
 The [desktop](crates/ui-rune/src/desktop.rs) and [iPhone](apps/ios/src/view.rs) renderers share [Rune components](crates/ui-rune/src/shared.rs). A GPUI renderer
 would take the same chat state and event driver, and supply its own window,
 editor, Markdown rendering, input handlers and native dialogs.
+
+### Ember menu-bar shell
+
+Run `make ember` from any Char worktree. It targets the main Char checkout on
+this Mac. To target another Git checkout, use `CHAR_WORKSPACE=/path/to/repo make ember`.
+The [bundled shell plugin](plugins/shells/ember/src/lib.rs) uses the same profile,
+default harness and workspace as the desktop. `CHAR_SAFE=1` opens the standard
+desktop instead.
+
+If an older Char owns your profile without a local socket, choose **Open Separate Profile**
+to keep both running. Both use the same project. Ember stores its own chats,
+settings and worktrees under `~/.char/ember` (or `$CHAR_HOME/ember`). Use
+`make ember-separate` to reopen that profile directly. To use your usual chats,
+wait for work in the other app to finish, quit it, then run `make ember` or
+choose **Retry** on the startup screen. The runtime must support one-session worktree choices.
+
+- Click the flame or press Control+Shift+Space. Drag the flame in the panel to move it.
+- Type or use macOS Dictation in the focused editor. Return or the arrow starts a
+  new chat in a fresh worktree from the project's current commit. Uncommitted files
+  stay in the source checkout. The regular Local/Worktree preference stays unchanged.
+- Type the next request immediately. Char starts each request in order, then the
+  agents run independently. **Chat started** confirms acceptance. Check progress
+  and replies in the workspace. If setup fails, the request returns to the editor
+  or appears under **unsent** while you are typing another one.
+- Esc hides the panel. Use **Show Workspace** in the panel or right-click the
+  menu-bar flame to open Chat. Closing Chat leaves the shell and work running.
+- Right-click the flame and select **Quit Char** to exit. Accepted work continues on the default runtime. Panel drafts and requests still waiting to start live in memory.
 
 ### Customize the desktop sidebar
 
@@ -153,9 +185,24 @@ Switching sessions leaves other work running. Exiting the owning process interru
 unfinished work. After a restart, check the result before retrying. Char
 never automatically resubmits an interrupted request.
 
+## Local execution
+
+The first local client starts a background process from its own executable. Desktop,
+Ember and the CLI attach to the same profile automatically. You can quit all three
+and return while an agent runs or an approval waits. No OS service is installed.
+The owner exits after three seconds with no clients and no active work. Its next
+launch picks up the new executable and configuration.
+
+Use `idle_seconds` in `~/.char/config.json` to change that delay. Zero keeps
+the owner running. Use `char serve` for an explicitly managed foreground runtime.
+For a lifetime tied to the first client, set `"embedded": true` or launch with
+`CHAR_RUNTIME=embedded`. This choice only applies when starting a new owner.
+Local access uses a private Unix socket in the profile. Leave `share` off for
+local use. `--attach` requires a running owner.
+
 ## Run sessions on another machine
 
-Local desktop and CLI sessions run in process by default. Sharing is opt-in.
+Local clients attach automatically. Remote access through Char’s SSH bridge is opt-in.
 Each profile has a single owner. Its sessions, files, Codex installation and
 sign-in stay on that machine. Connect as the same OS user who runs Char there.
 
@@ -164,21 +211,21 @@ Every attached desktop, CLI and paired phone can see all chats, approve work
 and choose any directory the runtime can access. The optional `workspaces`
 list suggests folders in the picker. It no longer limits access. Each chat
 keeps its original checkout. OS permissions and harness approval policies
-still apply. Disable sharing if you don't want this access.
+still apply. Remote access is disabled by default. An unrestricted shell using your OS account already has the same local privileges.
 
 ### Share a Mac desktop
 
 Install Char.app on the Mini. Merge `{"share": true}` into
 `~/.char/config.json` on the Mini.
 
-Start or reopen Char.app. Leave it running while using the Mini remotely.
+Start Char.app after the previous owner exits. Leave a client connected or set `idle_seconds` to zero for persistent access.
 The app includes the SSH bridge, so this machine only needs the desktop bundle
-and the chosen harness. Set `share` to false and reopen the app to stop sharing.
+and the chosen harness. Set `share` to false and restart the **runtime** to stop remote access. Closing a client alone does not stop the default owner.
 
 ### Share a terminal or Linux server
 
 Build the CLI with `cargo build --locked --release -p char` and put the resulting
-`target/release/char` on the execution host. Run `char serve` in the foreground or start an
+`target/release/char` on the execution host. Run `char serve --share` in the foreground or start an
 interactive client with `char --share`. Neither requires preconfigured folders.
 
 A CLI or desktop launched against an already served profile attaches to it.
@@ -188,7 +235,7 @@ After a restart, check interrupted actions before trying them again. This
 release does not install an OS service or schedule work.
 
 Older sessions without a recorded folder are history-only until you choose one.
-Close the profile owner, then run `char bind --session 3 --workspace /path/to/project`
+Wait for the profile owner to exit, then run `char bind --session 3 --workspace /path/to/project`
 on the owning machine with the original folder and session ID. Use the same
 `--home` if you use a custom profile. A binding cannot be changed.
 
@@ -339,6 +386,28 @@ Codex thread. Return to that folder to continue, or use `/new` in another
 folder. The local timeline stays readable offline. Resuming requires the
 original Codex thread. The captured conversation and tool items cannot
 reconstruct a deleted native thread.
+
+## Development database copies
+
+Use `make dev`, `make dev-cli` or `make dev-ember` to run your checkout
+against a new snapshot of `$CHAR_HOME/char.sqlite3` (default `~/.char/char.sqlite3`).
+The source can stay open. Python 3 uses SQLite online backup to include committed
+WAL changes. The script prints the new profile path and keeps it for inspection.
+Each launch creates a new directory under `~/.char-dev`.
+
+To test SQL or migration code before the candidate opens the copy, run:
+
+```sh
+db=$(make -s dev-db) && sqlite3 "$db"
+```
+
+To reopen that same copy, use `CHAR_HOME="$(dirname "$db")" cargo run --locked -p char-desktop --features scripted`.
+The copy gets a new runtime ID. It retains private history and drafts. It starts
+offline with Scripted for new conversations and no Codex restoration, SSH hosts,
+or pairing setup. Imported worktree bindings cannot be archived or restored.
+The copy isolates SQLite data, not filesystem or network access by your code.
+Creating new worktrees still updates Git metadata in the selected repository.
+Remove private copies when finished, after cleaning up any new worktrees.
 
 ## Offline development
 

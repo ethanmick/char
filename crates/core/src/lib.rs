@@ -37,7 +37,12 @@ pub struct Archive {
 pub enum Write<'a> {
     Draft(&'a str),
     Setup(&'a Setup, Option<(&'a str, &'a str)>),
-    Begin(&'a Input, &'a Setup, Option<&'a Receipt>),
+    Begin {
+        input: &'a Input,
+        setup: &'a Setup,
+        receipt: Option<&'a Receipt>,
+        create: Option<&'a Session>,
+    },
     Record(Kind, &'a str),
     Delta(&'a str),
     Checkpoint(&'a Archive),
@@ -59,6 +64,8 @@ pub trait Storage {
     ) -> Result<Session> {
         self.create_once(harness, title, folder, None)
     }
+    /// Plan an uncommitted session under the runtime's single-writer guarantee.
+    fn plan(&self, harness: &str, title: &str, folder: &std::path::Path) -> Result<Session>;
     fn create_once(
         &mut self,
         harness: &str,
@@ -146,6 +153,10 @@ impl<S: Storage> Runtime<S> {
         }
     }
 
+    /// Includes runs waiting for a decision with no clients attached.
+    pub fn has_active_runs(&self) -> bool {
+        !self.runs.is_empty()
+    }
     pub fn storage(&self) -> &S {
         &self.store
     }
@@ -357,7 +368,7 @@ impl<S: Storage> Runtime<S> {
                 if archive.is_some() && !harness.capabilities().resume {
                     return Err(invalid("resume unsupported"));
                 }
-                let revision = self.begin(session, &input, archive, receipt)?;
+                let revision = self.begin(session, &input, archive, receipt, false)?;
                 (revision, Change::Added(kind, input.text().to_owned()))
             }
             control => {

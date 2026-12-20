@@ -11,7 +11,8 @@ use std::path::PathBuf;
 pub struct Local(pub PathBuf);
 impl Connector for Local {
     fn connect(&self, host: &Host) -> Result<Client> {
-        let socket = std::os::unix::net::UnixStream::connect(self.0.join("rpc/char.sock"))
+        let socket = std::os::unix::net::UnixStream::connect(self.0.join("rpc/local.sock"))
+            .or_else(|_| std::os::unix::net::UnixStream::connect(self.0.join("rpc/char.sock")))
             .map_err(char_client::offline)?;
         char_rpc::local(socket, host.runtime)
     }
