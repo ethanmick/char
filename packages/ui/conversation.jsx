@@ -6,6 +6,7 @@ export function conversationComponents(ui) {
   const Native = "Conversation";
   const MessageBody = "MessageBody",
     CopyMessage = "CopyMessage",
+    ToolRow = "ToolRow",
     ToolOutput = "ToolOutput",
     ToolCommand = "ToolCommand";
   const GroupToggle = "GroupToggle",
@@ -22,12 +23,7 @@ export function conversationComponents(ui) {
     </>
   );
   const StatusMessage = () => <PlainText size={13} color="muted" />;
-  const ToolCall = ({ item }) => (
-    <>
-      <PlainText size={12} color="muted" terminal />
-      {item.tool?.hasOutput && <ToolOutput />}
-    </>
-  );
+  const ToolCall = () => <ToolRow />;
   const MessageActions = () => <CopyMessage />;
   const ToolGroup = ({ items }) => <GroupToggle label={items.length + " tool calls"} />;
   const MessageGroup = ({ items, group }) => <GroupToggle label={group + " · " + items.length} />;
@@ -65,6 +61,7 @@ export function conversationComponents(ui) {
         CopyMessage,
         ToolOutput,
         ToolCommand,
+        ToolRow,
         GroupToggle,
         HistoryLoader,
         WorkingIndicator,
@@ -177,6 +174,7 @@ export function conversationComponents(ui) {
     MarkdownBody,
     CopyMessage,
     ToolOutput,
+    ToolRow,
     ToolCommand,
     GroupToggle,
   };

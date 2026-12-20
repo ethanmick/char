@@ -16,7 +16,9 @@ fn render(profile: &str, input: &str, extra: Vec<Value>) -> Vec<Value> {
     )
     .unwrap();
     fs::create_dir(home.join("ui")).unwrap();
-    fs::write(home.join("ui/Conversation.tsx"), profile).unwrap();
+    if !profile.is_empty() {
+        fs::write(home.join("ui/Conversation.tsx"), profile).unwrap();
+    }
     let mut events = vec![
         json!({"t":0.2,"type":"type","text":input,"every":0.01}),
         json!({"t":0.4,"type":"key","name":"Enter"}),
@@ -102,6 +104,49 @@ fn groups_consecutive_assistant_messages_under_one_heading() {
 }
 
 #[test]
+fn default_tools_are_independent_one_line_disclosures() {
+    let tree = render("", "inspect tools", vec![]);
+    let buttons: Vec<_> = tree
+        .iter()
+        .filter(|e| e["key"].as_str().is_some_and(|s| s.starts_with("tool-")))
+        .collect();
+    assert_eq!(buttons.len(), 3);
+    for (button, label) in buttons.iter().zip([
+        "Completed · zsh · Read README.md",
+        "Completed · github.get_repo · Look up the repository",
+        "Failed · bash · cargo test",
+    ]) {
+        let text = button["label"].as_str().unwrap();
+        assert!(
+            text.starts_with("Expand") && text.contains(label) && !text.contains('\n'),
+            "{text}"
+        );
+    }
+    assert!(!tree.iter().any(|e| e["text"] == "Output"
+        || e["text"] == "Simulated test failure"
+        || e["text"] == "/bin/zsh -lc 'cat README.md'"
+        || e["key"].as_str().is_some_and(|s| s.starts_with("group-"))));
+}
+
+#[test]
+fn opening_a_tool_loads_the_input_and_output_beyond_the_history_preview() {
+    let tree = render(
+        "",
+        "inspect tools",
+        vec![json!({"t":0.9,"type":"tap","key":"tool--3","wait_s":4})],
+    );
+    assert!(
+        tree.iter()
+            .any(|e| e["text"] == "/bin/zsh -lc 'cat README.md'")
+    );
+    assert!(tree.iter().any(|e| {
+        e["text"]
+            .as_str()
+            .is_some_and(|text| text.ends_with("End of file"))
+    }));
+}
+
+#[test]
 fn swapping_disclosures_with_the_same_open_count_updates_both_rows() {
     let tree = render(
         r#"
@@ -110,12 +155,17 @@ fn swapping_disclosures_with_the_same_open_count_updates_both_rows() {
     "#,
         "tools",
         vec![
-            json!({"t":0.8,"type":"tap","key":"output--3","wait_s":3}),
-            json!({"t":1.05,"type":"tap","key":"output--3","wait_s":3}),
-            json!({"t":1.36,"type":"tap","key":"output--5","wait_s":3}),
+            json!({"t":0.8,"type":"tap","key":"tool--3","wait_s":3}),
+            // Space must close the same disclosure, not open its neighbor.
+            json!({"t":1.05,"type":"type","text":" "}),
+            json!({"t":1.36,"type":"tap","key":"tool--5","wait_s":3}),
         ],
     );
-    for (key, action) in [("output--3", "Expand"), ("output--5", "Collapse")] {
+    assert!(
+        tree.iter()
+            .any(|e| e["key"] == "tool--5" && e["focused"] == true)
+    );
+    for (key, action) in [("tool--3", "Expand"), ("tool--5", "Collapse")] {
         assert!(
             tree.iter()
                 .any(|e| e["key"] == key

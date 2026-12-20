@@ -1,5 +1,6 @@
 //! A worker chooses the ordered native bindings for each message. Rune measures
 //! and materializes only mounted rows, even when the worker has stalled.
+mod tool;
 use crate::{Window, shared::*};
 use char_api::{Activity, Item, Kind, ToolAction, ToolPhase, client::SessionRef};
 use char_chat::Chat;
@@ -214,7 +215,7 @@ fn fallback(kind: Kind) -> Value {
             json!([{"type":"MessageBody","format":"markdown"},{"type":"CopyMessage"}])
         }
         Kind::User | Kind::Steering => json!([{"type":"MessageBody","bubble":true}]),
-        Kind::Tool => json!([{"type":"MessageBody","terminal":true,"color":"muted","size":12}]),
+        Kind::Tool => json!([{"type":"ToolRow"}]),
         _ => json!([{"type":"MessageBody","color":"muted","size":13}]),
     }
 }
@@ -426,6 +427,9 @@ impl Row<'_> {
                     .push(row().child(
                         self.toggle(self.entry.key.clone(), name.unwrap_or("Show details")),
                     )),
+                (Some("ToolRow"), Some(item)) if item.kind == Kind::Tool => {
+                    result.push(self.tool_row(item))
+                }
                 (Some("ToolCommand"), Some(item)) => {
                     if let Some(tool) = item.info.tool.as_ref()
                         && let ToolAction::Command { command, .. } = &tool.action
@@ -473,18 +477,24 @@ impl Row<'_> {
                     );
                 }
                 (Some("WorkingIndicator"), None) if self.entry.key == "working" => {
-                    result.push(
-                        row()
-                            .center_y()
-                            .gap(8.)
-                            .child(
-                                rune_kit_core::Spinner::new()
-                                    .size(15.)
-                                    .color(t.accent)
-                                    .build(&Kit::neutral(t.dark)),
-                            )
-                            .child(label(name.unwrap_or("Working…"), 13., 500., t.muted)),
-                    );
+                    // The tool supplies its own spinner. Keep the overall label steady
+                    // between calls instead of flashing a second progress indicator.
+                    let mut bar = row().center_y().gap(8.);
+                    if !self
+                        .window
+                        .chat
+                        .items
+                        .last()
+                        .is_some_and(|item| item.kind == Kind::Tool)
+                    {
+                        bar = bar.child(
+                            rune_kit_core::Spinner::new()
+                                .size(15.)
+                                .color(t.accent)
+                                .build(&Kit::neutral(t.dark)),
+                        );
+                    }
+                    result.push(bar.child(label(name.unwrap_or("Working…"), 13., 500., t.muted)));
                 }
                 _ => {}
             }
@@ -642,6 +652,9 @@ mod tests {
             (3, 2, ToolPhase::Completed),
         ] {
             let tool = ToolActivity {
+                description: None,
+                input: None,
+                details: None,
                 call_id: "one".into(),
                 phase,
                 action: ToolAction::Command {

@@ -530,30 +530,93 @@ fn tool(item: &Value, done: bool) -> Option<ToolActivity> {
         text
     }
     let field = |key: &str| item[key].as_str().map(|s| bounded(s, 1024));
+    let mut description = None;
+    let mut input = None;
+    let mut output = item["aggregatedOutput"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let actions = item["commandActions"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if let [action] = actions {
+        description = match action["type"].as_str() {
+            Some("read") => action["name"].as_str().map(|s| format!("Read {s}")),
+            Some("listFiles") => action["path"]
+                .as_str()
+                .map(|s| format!("List files in {s}")),
+            Some("search") => action["query"].as_str().map(|s| format!("Search for {s}")),
+            _ => None,
+        };
+    }
+    let pretty = |v: &Value| serde_json::to_string_pretty(v).ok();
     let action = match item["type"].as_str()? {
         "commandExecution" => ToolAction::Command {
-            command: field("command")?,
+            command: item["command"].as_str()?.to_owned(),
             // Mixed commands are never classified as read-only.
-            read: item["commandActions"].as_array().is_some_and(|actions| {
-                !actions.is_empty() && actions.iter().all(|a| a["type"] == "read")
-            }),
+            read: !actions.is_empty() && actions.iter().all(|a| a["type"] == "read"),
         },
-        "fileChange" => ToolAction::Edit {
-            paths: item["changes"]
-                .as_array()?
-                .iter()
-                .filter_map(|v| v["path"].as_str())
-                .take(32)
-                .map(|s| bounded(s, 512))
-                .collect(),
-        },
-        "mcpToolCall" => ToolAction::Mcp {
-            server: field("server")?,
-            tool: field("tool")?,
-        },
-        "webSearch" => ToolAction::Search {
-            query: field("query")?,
-        },
+        "fileChange" => {
+            let changes = item["changes"].as_array()?;
+            input = Some(
+                changes
+                    .iter()
+                    .map(|v| {
+                        format!(
+                            "{}\n{}",
+                            v["path"].as_str().unwrap_or_default(),
+                            v["diff"].as_str().unwrap_or_default()
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
+            ToolAction::Edit {
+                paths: changes
+                    .iter()
+                    .filter_map(|v| v["path"].as_str().map(str::to_owned))
+                    .collect(),
+            }
+        }
+        "mcpToolCall" => {
+            description = item["appContext"]["actionName"].as_str().map(str::to_owned);
+            input = item.get("arguments").and_then(pretty);
+            // Only user-visible result fields. Never include connector metadata.
+            let result = &item["result"];
+            if let Some(message) = item["error"]["message"].as_str() {
+                output = Some(message.to_owned());
+            } else if !result.is_null() {
+                let mut body = result["content"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|v| match v["type"].as_str() {
+                        Some("text") => v["text"].as_str().unwrap_or_default().to_owned(),
+                        Some("image" | "audio") => format!("[{}]", v["type"].as_str().unwrap()),
+                        _ => pretty(v).unwrap_or_default(),
+                    })
+                    .collect::<Vec<_>>();
+                if !result["structuredContent"].is_null()
+                    && let Some(text) = pretty(&result["structuredContent"])
+                {
+                    body.push(text);
+                }
+                output = Some(body.join("\n"));
+            }
+            ToolAction::Mcp {
+                server: field("server")?,
+                tool: field("tool")?,
+            }
+        }
+        "webSearch" => {
+            if !item["results"].is_null() {
+                output = pretty(&item["results"]);
+            }
+            ToolAction::Search {
+                query: item["query"].as_str()?.to_owned(),
+            }
+        }
         _ => return None,
     };
     let exit_code = item["exitCode"].as_i64();
@@ -573,16 +636,38 @@ fn tool(item: &Value, done: bool) -> Option<ToolActivity> {
         phase,
         exit_code,
         duration_ms: item["durationMs"].as_u64(),
-        output: item["aggregatedOutput"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .map(|s| bounded(s, 4096)),
+        description: description.as_deref().map(|s| bounded(s, 256)),
+        input,
+        output,
+        details: None,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sdk_action_descriptions_do_not_replace_input_or_describe_only_part_of_a_command() {
+        let mut item = json!({"type":"commandExecution","command":"a".repeat(2000),
+            "commandActions":[{"type":"read","name":"README.md"}]});
+        let call = tool(&item, false).unwrap();
+        assert_eq!(call.description.as_deref(), Some("Read README.md"));
+        assert!(matches!(call.action,ToolAction::Command{command,..} if command.len()==2000));
+        item["commandActions"] = json!([{"type":"read","name":"README.md"},{"type":"unknown"}]);
+        assert!(tool(&item, false).unwrap().description.is_none());
+    }
+
+    #[test]
+    fn mcp_discloses_arguments_and_result_without_private_connector_metadata() {
+        let item = json!({"type":"mcpToolCall","server":"git","tool":"github.get_repo",
+            "arguments":{"name":"char"}, "appContext":{"actionName":"Get repository"},
+            "result":{"content":[{"type":"text","text":"Found"}],"_meta":{"private":"metadata"}}});
+        let call = tool(&item, true).unwrap();
+        assert_eq!(call.description.as_deref(), Some("Get repository"));
+        assert!(call.input.unwrap().contains("char"));
+        assert_eq!(call.output.as_deref(), Some("Found"));
+    }
+
     #[test]
     fn retains_tool_identity_phase_and_bounded_details() {
         let mut value = json!({"type":"commandExecution", "id":"one", "command":"cat x",
@@ -594,7 +679,10 @@ mod tests {
         assert_eq!(start.phase, ToolPhase::Running);
         assert_eq!(finish.phase, ToolPhase::Failed);
         assert_eq!(finish.duration_ms, Some(37));
-        assert_eq!(finish.output.unwrap().chars().count(), 4097);
+        assert_eq!(finish.output.as_ref().unwrap().len(), 100_000);
+        let preview = finish.preview().unwrap();
+        assert!(preview.details.is_some());
+        assert_eq!(preview.output.unwrap().chars().count(), 4097);
         assert!(matches!(
             finish.action,
             ToolAction::Command { read: true, .. }

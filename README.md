@@ -48,6 +48,7 @@ and installs the locked SDK dependencies. The installed app includes QuickJS, Re
 and the TSX transformer. It runs without Node or a browser.
 
 - Type immediately. Return sends, Shift+Return adds a line, and a follow-up during a reply steers it. Use Stop or Esc to interrupt.
+- Select a tool row to inspect its input and output. Each call opens independently. Long results scroll inside the row.
 - ⌘N starts a chat in the current folder. ⌘O or the folder control starts a chat in a different folder. Set `CHAR_WORKSPACE` to choose the launch folder explicitly.
 - ⌘B toggles the sidebar and ⌘F searches chat titles. Switching chats keeps other work running.
 - Desktop, Ember and the CLI automatically use the same local runtime. If an older Char has the profile locked, let its work finish, quit it once and retry.

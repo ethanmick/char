@@ -139,7 +139,7 @@ impl Window {
                             );
                             let before = pane.chat.items.len();
                             let changes_state = !matches!(event, Event::Delta(..));
-                            pane.chat.apply(event);
+                            pane.apply_chat_event(event);
                             if key.starts_with("input-") && changes_state {
                                 if pane.input.text.as_str() != pane.chat.draft {
                                     pane.input = TextEdit::new(pane.chat.draft.clone());

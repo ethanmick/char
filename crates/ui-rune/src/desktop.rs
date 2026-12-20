@@ -176,7 +176,7 @@ impl Window {
         ) && changed == self.chat.selected;
         let configured = matches!(&event, Event::Changed(runtime,session,Some(Change::SetupChanged|Change::CleanupFailed(_)),_) if self.chat.selected.is_some_and(|id|id.runtime==*runtime&&id.session==session.id));
         let was_working = self.chat.progress().is_some();
-        self.chat.apply(event);
+        self.apply_chat_event(event);
         if !delta || before != self.chat.items.len() {
             self.view_revision.set(self.view_revision.get() + 1);
             if before != self.chat.items.len() || opening.is_some() || configured || finished {
