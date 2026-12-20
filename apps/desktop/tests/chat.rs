@@ -608,9 +608,7 @@ fn worktree_configuration_survives_restarts_and_new_chat_uses_the_project() -> R
         .unwrap();
     assert_ne!(cwd, folder);
     let mut projection = char_chat::sidebar::Projection::default();
-    let snapshot = projection
-        .update(&client.chat, "", false, true, None)
-        .unwrap();
+    let snapshot = projection.update(&client.chat, "", true, None).unwrap();
     let row = &snapshot["upsert"][0];
     assert_eq!(
         row["project"],
@@ -637,7 +635,7 @@ fn worktree_configuration_survives_restarts_and_new_chat_uses_the_project() -> R
     assert!(client.chat.items.is_empty() && client.chat.draft.is_empty());
     assert!(!cwd.exists());
     let delta = projection
-        .update(&client.chat, "", false, false, Some(id))
+        .update(&client.chat, "", false, Some(id))
         .unwrap();
     assert_eq!(delta["order"], serde_json::json!([]));
     client.chat.select(id);

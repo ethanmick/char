@@ -47,6 +47,8 @@ pub(super) fn editor(w: &Window, t: &Theme, placeholder: &str, name: &str) -> El
     })
     .on_edit(|w: &mut Window| &mut w.input)
     .on_input_change(|w: &mut Window, _| {
+        // A keyboard shortcut can return focus while the drawer covers the draft.
+        w.drawer = false;
         w.chat.edit(w.input.text.to_string());
         w.sync_sidebar();
     })
@@ -247,6 +249,9 @@ pub fn render(w: &Window, cx: &mut Cx<Window>) -> El {
     let content = (width - if sidebar_visible { rail + 1. } else { 0. } - 64.).min(754.);
     w.project(width, height, content, sidebar_visible);
     w.visible.borrow_mut().clear();
+    if w.picker.is_none() {
+        w.folder_trigger.borrow_mut().take();
+    }
     let mut root = col().w_full().h_full().fill(t.paper);
     if w.regions.get(w.root()).is_some_and(|v| v.generation > 0) {
         root = renderer::mount(w, t, w.root(), content, root);
@@ -351,6 +356,16 @@ pub fn render(w: &Window, cx: &mut Cx<Window>) -> El {
                 )
                 .on_press(Window::toggle),
         );
+    }
+    if let Some(picker) = &w.picker {
+        // A progress or archive notice can temporarily unmount the toolbar.
+        // Retain the last measured position until the trigger returns.
+        if let Some(key) = w.folder_trigger.borrow().as_deref()
+            && let Some(rect) = cx.window_layout(key)
+        {
+            w.picker_rect.set(Some(rect));
+        }
+        root = root.child(picker.render(w, t, width, height));
     }
     root
 }

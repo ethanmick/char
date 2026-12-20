@@ -160,6 +160,11 @@ impl Chat {
         Ok((chat, driver))
     }
 
+    /// Only this runtime's pending open can still change the navigation selection.
+    pub fn opening_target(&self) -> Option<RuntimeId> {
+        self.focus
+    }
+
     /// Wait for the initial snapshot before offering an editor or commands.
     pub fn loading(&self) -> bool {
         self.selected.is_some_and(|id| {
@@ -231,8 +236,11 @@ impl Chat {
         self.browsing = None;
     }
     pub fn start_in(&mut self, runtime: RuntimeId, path: PathBuf) {
-        self.global = None;
-        self.open(runtime, Action::Folder(runtime, path));
+        self.global = self.try_start_in(runtime, path).err();
+    }
+
+    pub fn try_start_in(&mut self, runtime: RuntimeId, path: PathBuf) -> char_api::Result<()> {
+        self.try_open(runtime, Action::Folder(runtime, path))
     }
 
     fn with_routes(routes: Routes) -> Self {
@@ -282,6 +290,11 @@ impl Chat {
     pub fn online(&self) -> bool {
         self.host().is_some_and(|h| h.online)
     }
+    pub fn is_local(&self, runtime: RuntimeId) -> bool {
+        self.routes
+            .as_ref()
+            .is_some_and(|routes| routes.local == runtime)
+    }
     pub fn embedded(&self) -> bool {
         self.routes.as_ref().is_some_and(|r| r.embedded)
     }
@@ -319,7 +332,7 @@ impl Chat {
         if let Some(id) = self.selected {
             self.conflicts.remove(&id);
             self.errors.remove(&id);
-            self.open(id.runtime, Action::Select(id));
+            self.select_session(id);
         }
     }
     pub fn pending(&self) -> bool {
@@ -359,18 +372,65 @@ impl Chat {
         }
         true
     }
-    fn open(&mut self, runtime: RuntimeId, action: Action) {
-        self.open_for(runtime, action, OpenReason::Navigate);
+    fn open_blocker(&self, runtime: RuntimeId) -> Option<&'static str> {
+        if self.opening.contains_key(&runtime) {
+            Some("another chat is opening")
+        } else if self.pending.keys().any(|id| id.runtime == runtime) {
+            Some("a command is pending")
+        } else {
+            None
+        }
+    }
+
+    // Selection can also be a background refresh. Only explicit chat creation
+    // should surface a busy runtime as a rejected user action.
+    fn select_session(&mut self, id: SessionRef) {
+        self.open_for(id.runtime, Action::Select(id), OpenReason::Navigate);
     }
     fn open_for(&mut self, runtime: RuntimeId, action: Action, reason: OpenReason) {
-        if !self.opening.contains_key(&runtime)
-            && !self.pending.keys().any(|id| id.runtime == runtime)
+        if self.open_blocker(runtime).is_none()
             && self.hosts.iter().any(|h| h.id == runtime && h.online)
-            && self.post(runtime, action)
+            && let Err(error) = self.post_open(runtime, action, reason)
         {
-            self.opening.insert(runtime, reason);
-            self.focus = Some(runtime);
+            self.global = Some(error);
         }
+    }
+
+    fn try_open(&mut self, runtime: RuntimeId, action: Action) -> char_api::Result<()> {
+        if let Some(reason) = self.open_blocker(runtime) {
+            return Err(Failure::new(
+                "chat.open.busy",
+                "This runtime is busy. Try again in a moment.",
+                format!("Start a chat on runtime {runtime}: {reason}"),
+            ));
+        }
+        if !self.hosts.iter().any(|h| h.id == runtime && h.online) {
+            return Err(Failure::new(
+                "chat.open.offline",
+                "This runtime is offline. Reconnect and try again.",
+                format!("Open chat on runtime {runtime}: host is not online"),
+            ));
+        }
+        self.post_open(runtime, action, OpenReason::Navigate)
+    }
+
+    fn post_open(
+        &mut self,
+        runtime: RuntimeId,
+        action: Action,
+        reason: OpenReason,
+    ) -> char_api::Result<()> {
+        let routes = self.routes.as_ref().ok_or_else(|| {
+            Failure::new(
+                "chat.open.disconnected",
+                "Char is disconnected. Reopen Char and try again.",
+                format!("Open chat on runtime {runtime}: no client routes"),
+            )
+        })?;
+        routes.post(runtime, action)?;
+        self.opening.insert(runtime, reason);
+        self.focus = Some(runtime);
+        Ok(())
     }
     pub fn show_stopped_owner(&mut self, runtime: RuntimeId) {
         if self.stopped_owner(runtime)
@@ -395,7 +455,7 @@ impl Chat {
     }
     pub fn select(&mut self, id: SessionRef) {
         if self.selected != Some(id) {
-            self.open(id.runtime, Action::Select(id));
+            self.select_session(id);
         } else if !self.opening.contains_key(&id.runtime) {
             self.focus = None;
         }
@@ -406,7 +466,10 @@ impl Chat {
         }
     }
     pub fn create(&mut self, w: WorkspaceRef) {
-        self.open(w.runtime, Action::New(w));
+        self.global = self.try_create(w).err();
+    }
+    pub fn try_create(&mut self, w: WorkspaceRef) -> char_api::Result<()> {
+        self.try_open(w.runtime, Action::New(w))
     }
     // Only follow an archive confirmed for this view. Another host may already
     // be opening, and a managed checkout may have just been removed.
@@ -696,7 +759,7 @@ impl Chat {
                     }
                 }
                 if let Some(id) = self.selected.filter(|id| id.runtime == runtime) {
-                    self.open(runtime, Action::Select(id));
+                    self.select_session(id);
                 }
             }
             Event::Warning(e) => self.global = Some(e),

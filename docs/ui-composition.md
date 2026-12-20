@@ -147,7 +147,7 @@ archive only that file. Launch with `CHAR_SAFE=1` to bypass local customization.
 | --- | --- |
 | [Chat](../plugins/workspaces/chat/src/Chat.tsx) | Workspace layout, additional panels, `workspace.inspector` and [comparison views](../packages/ui/Compare.tsx). |
 | [Customize](../plugins/workspaces/chat/src/Customize.tsx) | Floating chat with its own `customize.Welcome` and `customize.Editor` parts, plus `customize.prompts`, `customize.tools` and `customize.actions` slots. |
-| [Sidebar](../plugins/workspaces/chat/src/Sidebar.tsx) | Parts, session organization, host and folder rows, actions, pinning, accessories and footer. |
+| [Sidebar](../plugins/workspaces/chat/src/Sidebar.tsx) | Parts, session organization, host rows, actions, pinning, accessories and footer. |
 | [Header](../plugins/workspaces/chat/src/Header.tsx) | `header.Title`, `header.actions` and `local.chat#archive`. |
 | [Welcome](../plugins/workspaces/chat/src/Welcome.tsx) | `welcome.Greeting`, `welcome.prompts` and `Prompt` to add text to a draft. |
 | [Composer](../plugins/workspaces/chat/src/Composer.tsx) | Replace editor surroundings, toolbar or session states, contribute above, below, to attachments or the toolbar. The [Git plugin](../plugins/session/worktree/ui/Desktop.tsx) supplies `local.worktree#setup`. |
@@ -267,9 +267,10 @@ matching predicate in the same package.
   `items`, a stable `itemKey`, `renderItem` and a fixed `rowHeight` including spacing
   (default 38, supported range 16–512 points). Ensure each row fits its allocation.
 - `SearchInput` binds the actual native editor. `SearchField` adds its glyph and
-  clear button. Keep a single editor in the tree for ⌘F. `WorkspacePicker` composes
-  hosts, workspaces and folder commands. The remote folder browser and OS dialogs
-  stay native.
+  clear button. Keep a single editor in the tree for ⌘F.
+- `FolderButton` in the composer opens the native runtime and folder popover.
+  The `folder` command also opens it from custom views. The sidebar no longer
+  receives folder lists or picker state.
 
 A row replacement can dispense with the standard row entirely.
 

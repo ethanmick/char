@@ -266,7 +266,9 @@ fn floating_chat_uses_profile_plugins_and_keeps_the_project_draft_separate() {
         json!([
             {"t":0.05,"type":"move","key":"suggest-group","wait_s":4},
             {"t":0.20,"type":"key","name":"j","cmd":true},
-            {"t":0.42,"type":"tap","key":"send"},
+            // The prompt focuses the editor while the suggestions collapse.
+            // Submit there instead of targeting Send during the layout change.
+            {"t":0.42,"type":"key","name":"Enter"},
             {"t":0.65,"type":"move","key":"copy--2","wait_s":4}
         ]),
     );

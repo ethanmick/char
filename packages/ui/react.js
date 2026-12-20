@@ -23,7 +23,6 @@ const kinds = new Set([
   "Text",
   "Icon",
   "SearchInput",
-  "Browser",
 ]);
 const layout = [
   "height",

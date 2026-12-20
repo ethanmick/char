@@ -1,3 +1,5 @@
+#[path = "picker.rs"]
+mod picker;
 #[path = "regions.rs"]
 mod regions;
 #[path = "renderer.rs"]
@@ -51,7 +53,12 @@ pub struct Window {
     right_rail: Cell<bool>,
     hidden: bool,
     drawer: bool,
-    choosing: bool,
+    picker: Option<picker::Picker>,
+    folder_trigger: std::cell::RefCell<Option<String>>,
+    folder_clicked: bool,
+    picker_rect: Cell<Option<[f32; 4]>>,
+    // A rejected choice can cover a browser that is still receiving listings.
+    choice_error: Option<(Failure, bool)>,
     copied_path: bool,
     details: bool,
     pub(crate) copied: Option<i64>,
@@ -83,7 +90,7 @@ impl Window {
 
     fn sync_sidebar(&mut self) {
         self.sidebar
-            .sync(&self.chat, &self.search.text, self.choosing, false, None);
+            .sync(&self.chat, &self.search.text, false, None);
     }
 
     fn connect(&mut self) {
@@ -97,7 +104,7 @@ impl Window {
                 self.input.focused = true;
                 self.chat = chat;
                 self.mount_views(handle.clone());
-                self.sidebar.sync(&self.chat, "", false, true, None);
+                self.sidebar.sync(&self.chat, "", true, None);
                 self.worker = Some(thread::spawn(move || {
                     driver(Box::new(move |event| {
                         handle.update_if(move |w, tx| w.receive(event, tx));
@@ -148,6 +155,8 @@ impl Window {
     /// Return whether Rune needs to commit a new view for this delivery.
     fn receive(&mut self, event: Event, tx: &mut Tx) -> bool {
         let receipt = matches!(event, Event::Saved(..));
+        let failed_open = matches!(&event, Event::OpenError(runtime, _) | Event::Offline(runtime, _)
+            if self.chat.opening_target() == Some(*runtime));
         let opening = if let Event::Open(id, _) = &event {
             Some(*id)
         } else {
@@ -183,7 +192,16 @@ impl Window {
         let draft = is_draft_update(&event);
         let preview = draft && changed.is_some() && changed == self.chat.selected;
         let title = preview.then(|| self.chat.current().map(regions::projected_title));
+        let browsing = match &event {
+            Event::Browsed(_, result) if self.chat.loading_folders() => Some(result.is_err()),
+            _ => None,
+        };
         self.apply_chat_event(event);
+        if let Some(failed) = browsing
+            && !self.chat.loading_folders()
+        {
+            self.browse_complete(failed);
+        }
         let renamed =
             title.is_some_and(|old| old != self.chat.current().map(regions::projected_title));
         if (!delta && !draft) || renamed || before != self.chat.items.len() {
@@ -208,13 +226,13 @@ impl Window {
         }
         // Search can start before the archive is acknowledged, while the
         // replacement is opening, or before its editor mounts.
-        let keep_search = self.find_on_open;
+        let keep_search = self.find_on_open || tx.focused() == Some("search");
         if opened || (!self.chat.pending() && !self.chat.loading()) {
             self.find_on_open = false;
         }
         if opened {
-            self.chat.close_browser();
-            self.choosing = false;
+            // An accepted folder choice closes the picker at dispatch. A picker
+            // still open here belongs to a newer interaction.
             if !keep_search {
                 self.drawer = false;
             }
@@ -226,33 +244,48 @@ impl Window {
             tx.instant();
         }
         if !delta {
-            self.sidebar.sync(
-                &self.chat,
-                &self.search.text,
-                self.choosing,
-                catalog,
-                changed,
-            );
+            self.sidebar
+                .sync(&self.chat, &self.search.text, catalog, changed);
         }
-        if opened || sent || configured || (was_working && self.chat.progress().is_none()) {
+        if failed_open {
+            // The request cleared focus on acceptance. Leave a newer interaction
+            // alone and do not scroll the transcript on a failed navigation.
+            if self.picker.is_none() && tx.focused().is_none() && !keep_search {
+                self.focus_composer(tx);
+            }
+        } else if opened || sent || configured || (was_working && self.chat.progress().is_none()) {
+            tx.scroll_to_bottom("timeline");
+            if self.picker.is_some() {
+                return true;
+            }
             if keep_search {
                 tx.focus("search", false);
-            } else if self
-                .chat
-                .current()
-                .is_some_and(|t| t.session.setup.archived)
-            {
-                tx.focus("restore", false);
-            } else if opened && view::editable(self) {
-                // Archive progress temporarily unmounts the editor. Rune cancels
-                // this request on any newer click, key press or focus request.
-                tx.focus_when_shown("input", false);
             } else {
-                tx.focus("input", false);
+                self.focus_composer(tx);
             }
-            tx.scroll_to_bottom("timeline");
         }
         true
+    }
+
+    // A progress notice can temporarily replace the editor or Restore button.
+    // Rune cancels this request on the next user input or explicit focus change.
+    fn focus_composer(&self, tx: &mut Tx) {
+        let target = if self.chat.progress().is_some() {
+            "input"
+        } else if let Some(thread) = self.chat.current() {
+            if !self.chat.online() {
+                "reconnect"
+            } else if thread.session.setup.archived {
+                "restore"
+            } else {
+                "input"
+            }
+        } else if self.chat.multi() || self.chat.hosts.first().is_some_and(|h| h.online) {
+            "pick-workspace"
+        } else {
+            "reconnect"
+        };
+        tx.focus_when_shown(target, false);
     }
 
     fn preserve_search(&mut self) {
@@ -261,57 +294,43 @@ impl Window {
 
     fn new_chat(&mut self, tx: &mut Tx) {
         self.find_on_open = false;
-        self.chat.close_browser();
-        if self.chat.multi() {
-            self.choosing = !self.choosing;
-            self.drawer = self.narrow.get();
-            self.hidden = false;
-            self.search = TextEdit::new("");
-            self.sync_sidebar();
-            tx.instant();
-            return;
-        }
-        // With no selection the welcome screen can still open a local folder.
-        if !self.chat.hosts.first().is_some_and(|h| h.online) {
-            return;
-        }
-        if self.chat.folder.as_os_str().is_empty() {
-            self.local_folder(tx);
-            return;
-        }
-        self.chat.new_chat(self.chat.folder.clone());
-        tx.focus("input", false);
-    }
-
-    fn folder(&mut self, tx: &mut Tx) {
-        if self.chat.multi() {
-            if !self.choosing {
-                self.new_chat(tx);
-            }
-        } else if self.chat.online() {
-            self.local_folder(tx);
+        if let Some(id) = self.chat.selected
+            && self.chat.online()
+            && !self.chat.folder.as_os_str().is_empty()
+        {
+            let result = self.chat.try_start_in(id.runtime, self.chat.folder.clone());
+            self.finish_folder_choice(result, tx);
+        } else if !self.customizing && self.picker.is_none() {
+            self.folder(tx);
         }
     }
 
-    fn local_folder(&mut self, tx: &mut Tx) {
+    fn local_folder(&mut self, runtime: char_api::client::RuntimeId, tx: &mut Tx) {
+        // Keep the local folder list behind the system dialog until the
+        // request is accepted, so an immediate rejection can return to it.
         tx.open_folder(
             FileDialogOptions {
                 title: "New chat in folder".into(),
+                directory: self
+                    .chat
+                    .selected
+                    .filter(|id| id.runtime == runtime && !self.chat.folder.as_os_str().is_empty())
+                    .map(|_| self.chat.folder.clone()),
                 ..Default::default()
             },
-            |w: &mut Window, result, tx| {
-                match result {
-                    Ok(Some(path)) => w.chat.new_chat(path.canonicalize().unwrap_or(path)),
-                    Ok(None) => {}
-                    Err(e) => {
-                        w.chat.global = Some(Failure::new(
-                            "desktop.folder",
-                            "Couldn’t open that folder. Try another folder.",
-                            format!("folder picker failed: {e:?}"),
-                        ))
-                    }
-                }
-                tx.focus("input", false);
+            move |w: &mut Window, result, tx| {
+                let request = match result {
+                    Ok(Some(path)) => w
+                        .chat
+                        .try_start_in(runtime, path.canonicalize().unwrap_or(path)),
+                    Ok(None) => return w.dismiss_picker(tx),
+                    Err(e) => Err(Failure::new(
+                        "desktop.folder",
+                        "Couldn’t open that folder. Try another folder.",
+                        format!("folder picker failed: {e:?}"),
+                    )),
+                };
+                w.finish_folder_choice(request, tx);
             },
         );
     }
@@ -340,8 +359,9 @@ impl Window {
     }
 
     fn toggle(&mut self, tx: &mut Tx) {
-        self.choosing = false;
-        self.sync_sidebar();
+        if self.picker.is_some() {
+            self.dismiss_picker(tx);
+        }
         if self.narrow.get() {
             self.drawer = !self.drawer
         } else {
@@ -404,6 +424,10 @@ impl Window {
             return true;
         }
         if matches!(e.key, Key::Escape) {
+            if self.picker.is_some() {
+                self.dismiss_picker(tx);
+                return true;
+            }
             self.find_on_open = false;
             // A notice can also belong to a read-only timeline without an editor.
             // Only the focused notice or editor may consume Escape for Details.
@@ -427,7 +451,6 @@ impl Window {
         match e.key {
             Key::Command('w') if self.background => tx.close_window(),
             Key::Command('q') | Key::Command('w') => tx.quit(),
-            Key::Escape if self.choosing => self.choosing = false,
             Key::Escape if self.drawer => self.drawer = false,
             Key::Escape if focused.is_some() => {
                 renderer::dispatch(self, tx, Command::Stop, focused.as_deref().unwrap());

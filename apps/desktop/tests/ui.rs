@@ -93,18 +93,18 @@ fn dismissing_and_reopening_the_compact_picker_distinguishes_sibling_checkouts()
     let tree = picker(
         "580x440",
         json!([
-            {"t":0.15,"type":"tap","key":"new-compact","wait_s":4},
-            {"t":0.42,"type":"tap","x":450,"y":230},
-            {"t":0.7,"type":"tap","key":"new-compact","wait_s":4}
+            {"t":0.15,"type":"tap","key":"folder","wait_s":4},
+            {"t":0.42,"type":"tap","x":540,"y":230},
+            {"t":0.7,"type":"tap","key":"folder","wait_s":4}
         ]),
     );
-    for expected in ["Choose a workspace", "personal/char", "work/char"] {
+    let elements = tree["elements"].as_array().unwrap();
+    assert!(!elements.iter().any(|e| e["key"] == "sidebar"));
+    let rect = |key| &elements.iter().find(|e| e["key"] == key).unwrap()["rect"];
+    assert_eq!(rect("folder-picker")[0], rect("folder")[0]);
+    for expected in ["Browse folders…", "personal/char", "work/char"] {
         assert!(
-            tree["elements"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|el| el["text"] == expected),
+            elements.iter().any(|el| el["text"] == expected),
             "{expected}"
         );
     }
@@ -116,7 +116,7 @@ fn find_from_picker_focuses_search_instead_of_typing_into_the_draft() {
         let tree = picker(
             size,
             json!([
-                {"t":0.35,"type":"key","name":"n","cmd":true},
+                {"t":0.35,"type":"key","name":"o","cmd":true},
                 {"t":0.72,"type":"key","name":"f","cmd":true},
                 {"t":0.85,"type":"type","text":"zzz","every":0.01}
             ]),
@@ -136,6 +136,88 @@ fn find_from_picker_focuses_search_instead_of_typing_into_the_draft() {
         );
     }
 }
+
+#[test]
+fn folder_popover_keeps_search_and_opens_a_saved_project() {
+    let tree = picker(
+        "1100x760",
+        json!([
+            {"t":0.1,"type":"tap","key":"folder","wait_s":4}
+        ]),
+    );
+    let elements = tree["elements"].as_array().unwrap();
+    assert!(elements.iter().any(|e| e["key"] == "search"));
+    let other = elements
+        .iter()
+        .find(|e| e["label"] == "New chat in personal/char on This Mac")
+        .unwrap();
+    assert!(!other["path"].as_str().unwrap().contains("/sidebar/"));
+    let tree = picker(
+        "1100x760",
+        json!([
+            {"t":0.1,"type":"tap","key":"folder","wait_s":4},
+            {"t":0.35,"type":"tap","key":other["key"]},
+            {"t":0.75,"type":"key","name":"n","cmd":true}
+        ]),
+    );
+    let elements = tree["elements"].as_array().unwrap();
+    assert!(!elements.iter().any(|e| e["key"] == "folder-picker"));
+    assert!(elements.iter().any(|e| {
+        e["key"] == "folder" && e["label"].as_str().unwrap().contains("personal/char")
+    }));
+}
+
+#[test]
+fn escape_returns_to_the_existing_draft() {
+    let tree = picker(
+        "580x440",
+        json!([
+            {"t":0.1,"type":"tap","key":"input","wait_s":4},
+            {"t":0.2,"type":"type","text":"Keep","every":0.01},
+            {"t":0.4,"type":"key","name":"o","cmd":true},
+            {"t":0.5,"type":"move","key":"folder-picker","wait_s":3},
+            {"t":0.65,"type":"key","name":"Escape"},
+            {"t":0.8,"type":"type","text":" typing","every":0.01}
+        ]),
+    );
+    let elements = tree["elements"].as_array().unwrap();
+    assert!(!elements.iter().any(|e| e["key"] == "folder-picker"));
+    assert!(
+        elements
+            .iter()
+            .any(|e| e["key"] == "input" && e["text"] == "Keep typing")
+    );
+}
+
+#[test]
+fn local_browse_requests_a_folder_and_cancel_preserves_the_draft() {
+    let tree = picker(
+        "580x440",
+        json!([
+            {"t":0.1,"type":"tap","key":"input","wait_s":4},
+            {"t":0.2,"type":"type","text":"Keep this","every":0.01},
+            {"t":0.4,"type":"tap","key":"folder","wait_s":4},
+            {"t":0.6,"type":"tap","key":"browse"},
+            {"t":0.8,"type":"file-dialog-cancel"}
+        ]),
+    );
+    let elements = tree["elements"].as_array().unwrap();
+    assert!(
+        elements
+            .iter()
+            .any(|e| e["key"] == "input" && e["text"] == "Keep this" && e["focused"] == true)
+    );
+    assert!(!elements.iter().any(|e| e["key"] == "folder-picker"));
+    let tree = picker(
+        "580x440",
+        json!([
+            {"t":0.1,"type":"tap","key":"folder","wait_s":4},
+            {"t":0.3,"type":"tap","key":"browse"}
+        ]),
+    );
+    assert_eq!(tree["fileDialog"]["kind"], "folder");
+}
+
 fn picker(size: &str, events: Value) -> Value {
     let _frame = RENDER.lock().unwrap_or_else(|e| e.into_inner());
     let home = tempfile::tempdir().unwrap();
