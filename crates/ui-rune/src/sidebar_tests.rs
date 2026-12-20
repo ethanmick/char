@@ -28,7 +28,17 @@ fn window(session: Session) -> Window {
         views: vec![],
         runtime,
         default_harness: session.harness.clone(),
-        harnesses: Default::default(),
+        harnesses: [(
+            session.harness.clone(),
+            char_api::Capabilities {
+                streaming: true,
+                steering: true,
+                cancellation: true,
+                approvals: true,
+                resume: true,
+            },
+        )]
+        .into(),
         workspaces: vec![],
         sessions: vec![session],
     };
@@ -66,6 +76,58 @@ fn mount_sidebar(w: &mut Window, nodes: impl IntoIterator<Item = Widget>) {
 }
 
 #[test]
+fn late_composer_respects_a_click_in_search_after_open() {
+    use char_api::client::{Page, Snapshot};
+    for search in [false, true] {
+        let session = session_data("New chat");
+        let mut w = window(session.clone());
+        let id = w.chat.threads[0].id;
+        w.chat.selected = Some(id);
+        mount_sidebar(&mut w, [Widget::Sidebar, Widget::SearchInput]);
+        // Hold the composer empty while the replacement editor is loading.
+        w.regions.insert(
+            "Composer",
+            View {
+                generation: 1,
+                ..Default::default()
+            },
+        );
+        let mut rt = Runtime::new(w, view::render, (1100., 760.), Env::new(true, 1.));
+        rt.frame(0.);
+        rt.update(|w, tx| {
+            w.receive(
+                Event::Open(
+                    id,
+                    Snapshot {
+                        session,
+                        page: Page {
+                            items: vec![],
+                            older: false,
+                        },
+                        draft: String::new(),
+                        worktree: None,
+                    },
+                ),
+                tx,
+            );
+        });
+        rt.frame(0.016);
+        if search {
+            rt.click("search");
+            rt.frame(0.016);
+        }
+        rt.update(|w, _| {
+            w.regions.remove("Composer");
+        });
+        rt.frame(0.016);
+        rt.update(|w, _| {
+            assert_eq!(w.search.focused, search);
+            assert_eq!(w.input.focused, !search);
+        });
+    }
+}
+
+#[test]
 fn repeated_find_keeps_typing_in_search_until_the_picker_is_replaced() {
     for width in [580., 1100.] {
         let mut w = window(session_data("Existing chat"));
@@ -98,7 +160,7 @@ fn background_preview_refreshes_through_cached_containers_without_worker_traffic
     let id = w.chat.threads[0].id;
     let (tx, rx) = mpsc::channel();
     w.sidebar.sender = Some(tx);
-    w.sidebar.sync(&w.chat, "", false, false, true, None);
+    w.sidebar.sync(&w.chat, "", false, true, None);
     let Message::Update(initial) = rx.recv().unwrap() else {
         panic!()
     };

@@ -187,7 +187,12 @@ impl Window {
             return;
         }
         let current = chat.current();
-        let host = chat.host();
+        // A failed archive handoff can leave the welcome screen without a
+        // selection. A single local host still owns the folder picker.
+        let host = chat
+            .host()
+            .or_else(|| chat.hosts.first().filter(|_| !chat.multi()));
+        let can_create = chat.multi() || host.is_some_and(|h| h.online);
         let busy = current.is_some_and(|c| c.busy());
         let archived = current.is_some_and(|c| c.session.setup.archived);
         let has_messages = !chat.items.is_empty();
@@ -202,6 +207,8 @@ impl Window {
                 "archived":archived,"activity":c.session.activity,"hasMessages":has_messages})
         });
         let state = match current {
+            None if !can_create && host.is_some_and(|h| chat.stopped_owner(h.id)) => "stopped",
+            None if !can_create && host.is_some() => "offline",
             None => "empty",
             Some(_) if !chat.online() => {
                 if host.is_some_and(|h| chat.stopped_owner(h.id)) {
@@ -228,7 +235,7 @@ impl Window {
             "short":height<=520.,"width":content,"hasError":chat.error().is_some(),"state":state,
             "host":host.map(|h|json!({"name":h.name,"id":h.id})),
             "canArchive":chat.online() && !busy && !archived && has_messages,
-            "canCreate":chat.multi()||chat.online(),"approval":current.is_some_and(|c|c.session.activity==Activity::AwaitingApproval),
+            "canCreate":can_create,"approval":current.is_some_and(|c|c.session.activity==Activity::AwaitingApproval),
             "progress":chat.progress(),"folder":folder,"isolated":current.is_some_and(|c|c.session.setup.origin.is_some()),
             "retained":current.is_some_and(|c|c.session.setup.bindings.iter().any(|b|b.retained))});
         let editors:serde_json::Map<_,_>=self.panes.iter().filter_map(|(key,p)|{

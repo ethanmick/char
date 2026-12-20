@@ -53,7 +53,6 @@ pub struct Window {
     hidden: bool,
     drawer: bool,
     choosing: bool,
-    archived: bool,
     copied_path: bool,
     details: bool,
     pub(crate) copied: Option<i64>,
@@ -73,14 +72,8 @@ impl Window {
     }
 
     fn sync_sidebar(&mut self) {
-        self.sidebar.sync(
-            &self.chat,
-            &self.search.text,
-            self.choosing,
-            self.archived,
-            false,
-            None,
-        );
+        self.sidebar
+            .sync(&self.chat, &self.search.text, self.choosing, false, None);
     }
 
     fn connect(&mut self) {
@@ -94,12 +87,7 @@ impl Window {
                 self.input.focused = true;
                 self.chat = chat;
                 self.mount_views(handle.clone());
-                self.archived = self
-                    .chat
-                    .current()
-                    .is_some_and(|t| t.session.setup.archived);
-                self.sidebar
-                    .sync(&self.chat, "", false, self.archived, true, None);
+                self.sidebar.sync(&self.chat, "", false, true, None);
                 self.worker = Some(thread::spawn(move || {
                     driver(Box::new(move |event| {
                         handle.update(move |w, tx| w.receive(event, tx));
@@ -187,17 +175,17 @@ impl Window {
         let opened = opening.is_some() && opening == self.chat.selected;
         if opened || configured {
             self.copied_path = false;
-            self.archived = self
-                .chat
-                .current()
-                .is_some_and(|t| t.session.setup.archived);
             self.details = false;
         }
         if opened || self.input.text.as_str() != self.chat.draft {
             self.input = TextEdit::new(self.chat.draft.clone());
         }
-        // A late Open must not undo a newer Find shortcut or swallow its text.
-        let keep_search = opened && std::mem::take(&mut self.find_on_open);
+        // Search can start before the archive is acknowledged, while the
+        // replacement is opening, or before its editor mounts.
+        let keep_search = self.find_on_open;
+        if opened || (!self.chat.pending() && !self.chat.loading()) {
+            self.find_on_open = false;
+        }
         if opened {
             self.chat.close_browser();
             self.choosing = false;
@@ -216,28 +204,32 @@ impl Window {
                 &self.chat,
                 &self.search.text,
                 self.choosing,
-                self.archived,
                 catalog,
                 changed,
             );
         }
         if opened || sent || configured || (was_working && self.chat.progress().is_none()) {
-            tx.focus(
-                if keep_search {
-                    "search"
-                } else if self
-                    .chat
-                    .current()
-                    .is_some_and(|t| t.session.setup.archived)
-                {
-                    "restore"
-                } else {
-                    "input"
-                },
-                false,
-            );
+            if keep_search {
+                tx.focus("search", false);
+            } else if self
+                .chat
+                .current()
+                .is_some_and(|t| t.session.setup.archived)
+            {
+                tx.focus("restore", false);
+            } else if opened && view::editable(self) {
+                // Archive progress temporarily unmounts the editor. Rune cancels
+                // this request on any newer click, key press or focus request.
+                tx.focus_when_shown("input", false);
+            } else {
+                tx.focus("input", false);
+            }
             tx.scroll_to_bottom("timeline");
         }
+    }
+
+    fn preserve_search(&mut self) {
+        self.find_on_open = self.chat.loading() || self.chat.pending();
     }
 
     fn new_chat(&mut self, tx: &mut Tx) {
@@ -252,7 +244,8 @@ impl Window {
             tx.instant();
             return;
         }
-        if !self.chat.online() {
+        // With no selection the welcome screen can still open a local folder.
+        if !self.chat.hosts.first().is_some_and(|h| h.online) {
             return;
         }
         if self.chat.folder.as_os_str().is_empty() {

@@ -259,14 +259,7 @@ pub fn transcript<W: Conversation>(chat: &Chat, copied: Option<i64>, t: &Theme, 
 }
 
 pub fn global_notice<W: Conversation>(chat: &Chat, details: bool, t: &Theme) -> El {
-    errors::<W>(
-        chat.global.as_ref(),
-        details,
-        false,
-        chat.connected(),
-        t,
-        "",
-    )
+    errors::<W>(chat.global_error(), details, false, chat.connected(), t, "")
 }
 pub(crate) fn scoped_key(control: &str, key: &str) -> String {
     if key.is_empty() {
@@ -395,8 +388,8 @@ pub fn scoped_notice<W: Conversation>(chat: &Chat, details: bool, t: &Theme, key
     let mut n = errors::<W>(
         chat.error(),
         details,
-        chat.global.is_none() && chat.conflict() && chat.online(),
-        chat.global.is_some() || chat.connected() && chat.host().is_none_or(|h| h.online),
+        chat.global_error().is_none() && chat.conflict() && chat.online(),
+        chat.global_error().is_some() || chat.connected() && chat.host().is_none_or(|h| h.online),
         t,
         key,
     );

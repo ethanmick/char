@@ -508,7 +508,7 @@ pub fn inspect(root: &Path) -> Result<Value> {
                  "composer.leading","composer.trailing","composer.below","sidebar.actions","sidebar.footer",
                  "sidebar.session.leading","sidebar.session.trailing","sidebar.pinned","sidebar.workspace.actions","sidebar.filter","conversation.before","conversation.after",
                  "notices.before","notices.after","conversation.filter","conversation.highlights"],
-        "parts":["customize.Welcome","customize.Editor","sidebar.NewChat","sidebar.WorkspacePicker","sidebar.SearchField","sidebar.ArchiveFilter",
+        "parts":["customize.Welcome","customize.Editor","sidebar.NewChat","sidebar.WorkspacePicker","sidebar.SearchField",
                  "sidebar.SessionList","sidebar.Heading","sidebar.Footer","sidebar.GroupHeader","sidebar.HostRow",
                  "sidebar.WorkspaceRow","sidebar.BrowseButton","sidebar.SessionTitle","sidebar.groupBy",
                  "sidebar.sortBy","sidebar.parentOf","sidebar.SessionRow","sidebar.Leading","sidebar.Trailing","header.Title","welcome.Greeting",

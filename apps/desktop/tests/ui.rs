@@ -281,19 +281,46 @@ fn search_matches_saved_draft_previews() {
 }
 
 #[test]
-fn archive_filter_hides_the_archived_chat_from_the_active_list() {
+fn archive_opens_a_focused_new_chat_and_keeps_the_active_sidebar() {
     let ui = render(json!([
-        {"t":0.1,"type":"type","text":"Archive me","every":0.01},
-        {"t":0.25,"type":"key","name":"Enter"},
-        {"t":0.5,"type":"tap","key":"archive","wait_s":3},
-        {"t":0.7,"type":"tap","key":"archive-filter","wait_s":3}
+        {"t":0.1,"type":"type","text":"Keep me","every":0.005},
+        {"t":0.2,"type":"key","name":"Enter"},
+        {"t":0.34,"type":"move","key":"archive","wait_s":3},
+        {"t":0.4,"type":"tap","key":"new"},
+        {"t":0.65,"type":"type","text":"Archive me","every":0.005},
+        {"t":0.8,"type":"key","name":"Enter"},
+        {"t":1.0,"type":"tap","key":"archive","wait_s":3}
     ]));
-    assert!(ui.iter().any(|e| e["key"] == "restore"));
-    assert!(ui.iter().any(|e| e["label"] == "Show archived chats"));
     assert!(
-        !ui.iter()
-            .any(|e| e["role"] == "button" && e["label"] == "Archive me")
+        ui.iter()
+            .any(|e| e["key"] == "input" && e["text"] == "" && e["focused"] == true)
     );
+    assert!(
+        ui.iter()
+            .any(|e| e["role"] == "button" && e["label"] == "Keep me")
+    );
+    assert!(!ui.iter().any(|e| e["key"] == "restore"
+        || e["key"] == "timeline"
+        || e["key"] == "archive-filter"
+        || e["label"] == "Archive me"));
+}
+
+#[test]
+fn clicking_search_during_archive_keeps_the_query_out_of_the_next_draft() {
+    let ui = render(json!([
+        {"t":0.1,"type":"type","text":"Review the launch checklist","every":0.005},
+        {"t":0.32,"type":"key","name":"Enter"},
+        {"t":0.53,"type":"move","key":"archive","wait_s":4},
+        {"t":0.7,"type":"tap","key":"archive"},
+        {"t":0.8,"type":"tap","key":"search"},
+        {"t":1.2,"type":"type","text":"checklist","every":0.01}
+    ]));
+    assert!(
+        ui.iter()
+            .any(|e| e["key"] == "search" && e["focused"] == true && e["text"] == "checklist")
+    );
+    assert!(ui.iter().any(|e| e["key"] == "input" && e["text"] == ""));
+    assert!(!ui.iter().any(|e| e["key"] == "timeline"));
 }
 
 #[test]
@@ -346,16 +373,17 @@ fn native_scroll_replaces_the_mounted_range_in_a_large_list() {
         json!([
             // Only the mounted TSX fixture has this control. The native
             // startup placeholder also has New chat and Search.
-            {"t":0.1,"type":"move","key":"archive-filter","wait_s":3},
+            {"t":0.1,"type":"move","key":"list-heading","wait_s":3},
             {"t":0.2,"type":"scroll","x":130,"y":300,"dy":-3800,"dur":0.4}
         ]),
         Some(
             r#"
         import React from "react";
-        import { ArchiveFilter, ChatSidebar, VirtualList, Text } from "@char/ui";
+        import { ChatSidebar, VirtualList, Text, Row } from "@char/ui";
+        function Heading(){return <Row control="list-heading" height={42}><Text>Lines</Text></Row>}
         const items=Array.from({length:5000},(_,i)=>String(i));
         function List(){return <VirtualList items={items} itemKey={s=>s} renderItem={s=><Text>{"Line "+s}</Text>}/>}
-        export default props=><ChatSidebar {...props} parts={{SessionList:List,Heading:ArchiveFilter}}/>
+        export default props=><ChatSidebar {...props} parts={{SessionList:List,Heading}}/>
     "#,
         ),
     );

@@ -131,7 +131,6 @@ impl View {
         chat: &Chat,
         query: &str,
         choosing: bool,
-        archived: bool,
         catalog: bool,
         changed: Option<SessionRef>,
     ) {
@@ -155,7 +154,7 @@ impl View {
         if let Some(tx) = &self.sender
             && let Some(data) = self
                 .projection
-                .update(chat, query, choosing, archived, catalog, changed)
+                .update(chat, query, choosing, catalog, changed)
         {
             if let Some(other) = &self.catalog {
                 let mut changes = serde_json::Map::new();
@@ -544,13 +543,20 @@ fn search(w: &Window, t: &Theme) -> El {
         .min_w(0.)
         .color(t.ink)
         .placeholder("Search chats", t.muted)
+        .on_input_press(|w: &mut Window, _, _| {
+            w.preserve_search();
+            false
+        })
         .on_focus_change(|w: &mut Window, gained, _| {
             if gained {
                 w.last_editor = None;
             }
         })
         .on_edit(|w: &mut Window| &mut w.search)
-        .on_input_change(|w: &mut Window, _| w.sync_sidebar())
+        .on_input_change(|w: &mut Window, _| {
+            w.preserve_search();
+            w.sync_sidebar();
+        })
 }
 
 pub(super) fn render(w: &Window, t: &Theme, width: f32) -> El {
@@ -648,7 +654,7 @@ pub(super) fn dispatch(w: &mut Window, tx: &mut Tx, command: Command, target: &s
         Command::Folder if !w.customizing => w.folder(tx),
         Command::Toggle => w.toggle(tx),
         Command::Find => {
-            w.find_on_open = w.chat.loading();
+            w.preserve_search();
             w.sidebar.finding |= w.choosing;
             w.choosing = false;
             w.hidden = false;
@@ -692,16 +698,15 @@ pub(super) fn dispatch(w: &mut Window, tx: &mut Tx, command: Command, target: &s
             w.sync_sidebar();
             tx.focus("search", false);
         }
-        Command::ArchiveFilter => {
-            w.archived = !w.archived;
-            w.sync_sidebar();
-        }
         Command::Select => {
             let Some(id) = session_ref(target) else {
                 return;
             };
             if w.chat.hosts.iter().any(|h| h.id == id.runtime && h.online)
-                && w.chat.threads.iter().any(|c| c.id == id)
+                && w.chat
+                    .threads
+                    .iter()
+                    .any(|c| c.id == id && !c.session.setup.archived)
             {
                 w.drawer = false;
                 w.find_on_open = false;
@@ -792,7 +797,6 @@ fn cached(w: &Window, t: &Theme, side: &View, id: NodeId, selected: bool, width:
         match command {
             Some(Command::New) => "new".into(),
             Some(Command::Clear) => "clear".into(),
-            Some(Command::ArchiveFilter) => "archive-filter".into(),
             Some(Command::Select) => format!("session-{target}-{}", id.0),
             Some(Command::Workspace) => format!("workspace-{target}"),
             Some(Command::Details) => "local-stopped".into(),

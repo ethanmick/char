@@ -152,7 +152,6 @@ pub enum Tone {
 pub enum Command {
     New,
     Clear,
-    ArchiveFilter,
     Select,
     Retry,
     Details,

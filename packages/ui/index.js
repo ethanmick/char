@@ -49,8 +49,6 @@ export function mount(source, rootType = "Sidebar") {
       sessions: [],
       hosts: [],
       choosing: false,
-      archived: false,
-      hasArchived: false,
       query: "",
       multi: false,
     };
@@ -58,12 +56,7 @@ export function mount(source, rootType = "Sidebar") {
     const refreshStore = preferences && host.restore(preferences);
     if (upsert) for (const s of upsert) byId.set(s.id, Object.freeze(s));
     if (order) byId = new Map(order.map((id) => [id, byId.get(id)]));
-    if (order || upsert || "archived" in changes) {
-      const archived = changes.archived ?? props.archived;
-      const rows = [...byId.values()];
-      changes.hasArchived = rows.some((s) => s.archived);
-      changes.sessions = Object.freeze(rows.filter((s) => !!s.archived === archived));
-    }
+    if (order || upsert) changes.sessions = Object.freeze([...byId.values()]);
     let element;
     if (Object.keys(changes).length || !mounted) {
       mounted = true;

@@ -20,7 +20,6 @@ declare module "@char/ui" {
     activity: "idle" | "working" | "review" | "stopped";
     unread: boolean;
     matchesDraft: boolean;
-    archived: boolean;
   }>;
   export type SidebarProps = Readonly<{
     hosts: readonly Host[];
@@ -29,8 +28,6 @@ declare module "@char/ui" {
     multi: boolean;
     choosing: boolean;
     browsing?: string | null;
-    archived: boolean;
-    hasArchived: boolean;
   }>;
   export type Tone = "ink" | "muted" | "accent" | "raised" | "soft" | "rail" | "paper" | "line";
   export type Style = {
@@ -54,7 +51,7 @@ declare module "@char/ui" {
     color?: Tone; size?: number; weight?: number;
   }>;
   export interface Commands {
-    new: undefined; clear: undefined; "archive-filter": undefined;
+    new: undefined; clear: undefined;
     select: string; retry: string; details: string; workspace: string; browse: string;
   }
   export type CommandId = keyof Commands | `${string}#${string}`;
@@ -75,7 +72,7 @@ declare module "@char/ui" {
   }): ReactNode;
   export function useSelected(id: string): boolean;
   export function useSidebar(): SidebarProps;
-  export const SearchInput: ComponentType, ArchiveFilter: ComponentType, NewChat: ComponentType,
+  export const SearchInput: ComponentType, NewChat: ComponentType,
     SearchField: ComponentType, WorkspacePicker: ComponentType, Heading: ComponentType, Footer: ComponentType;
   export const HostRow: ComponentType<{ host: Host }>;
   export const WorkspaceRow: ComponentType<{host: Host; workspace: {id:string;name:string}}>;
@@ -105,7 +102,7 @@ declare module "@char/ui" {
   }
   export const SessionList: ComponentType<Partial<SidebarProps> & Organization>;
   export type SidebarParts = Partial<{
-    NewChat: typeof NewChat; SearchField: typeof SearchField; ArchiveFilter: typeof ArchiveFilter;
+    NewChat: typeof NewChat; SearchField: typeof SearchField;
     WorkspaceRow: typeof WorkspaceRow; BrowseButton: typeof BrowseButton;
     WorkspacePicker: typeof WorkspacePicker; Heading: typeof Heading; Footer: typeof Footer; HostRow: typeof HostRow;
     GroupHeader: typeof GroupHeader; SessionList: ComponentType<SidebarProps & Organization>; SessionRow: typeof SessionRow; Leading: Accessory; Trailing: Accessory;
