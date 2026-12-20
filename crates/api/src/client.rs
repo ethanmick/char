@@ -94,6 +94,7 @@ pub enum Request {
     },
     Open(SessionRef),
     History(SessionRef, Option<i64>, usize),
+    ToolChunk(SessionRef, Uuid, usize),
     Create {
         operation: OperationId,
         workspace: WorkspaceRef,
@@ -121,6 +122,7 @@ pub enum Reply {
     Views(Vec<ViewBundle>),
     Open(Snapshot),
     History(Page),
+    ToolChunk(Vec<u8>),
     Created(SessionRef),
     Accepted(Update),
 }
@@ -148,6 +150,8 @@ pub enum Notice {
     /// Last diagnostic before the runtime stops.
     Stopped(Failure),
 }
+
+pub const TOOL_CHUNK: usize = 128 * 1024;
 
 pub const MAX_VIEW_BYTES: usize = 64 * 1024;
 

@@ -356,6 +356,10 @@ impl Worker {
                     draft,
                 })
             }
+            Request::ToolChunk(target, key, offset) => {
+                let session = self.session(target)?;
+                Reply::ToolChunk(self.runtime.storage().tool_chunk(session.id, key, offset)?)
+            }
             Request::History(target, before, limit) => {
                 let session = self.session(target)?;
                 Reply::History(self.page(session.id, before, limit)?)

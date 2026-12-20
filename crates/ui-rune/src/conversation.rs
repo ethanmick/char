@@ -1,5 +1,6 @@
 //! A worker chooses the ordered native bindings for each message. Rune measures
 //! and materializes only mounted rows, even when the worker has stalled.
+mod tool;
 use crate::{Window, shared::*};
 use char_api::{Activity, Item, Kind, ToolAction, ToolPhase, client::SessionRef};
 use char_chat::Chat;
@@ -12,23 +13,28 @@ use std::{
     sync::Arc,
 };
 
+fn finished_calls(chat: &Chat) -> HashSet<(Option<i64>, &str)> {
+    chat.items
+        .iter()
+        .filter_map(|item| {
+            let tool = item.info.tool.as_deref()?;
+            (tool.phase != ToolPhase::Running && !tool.call_id.is_empty())
+                .then_some((item.info.turn, tool.call_id.as_str()))
+        })
+        .collect()
+}
+
 /// No body, command, path, output or approval content enters the template VM.
 /// Pair only exact IDs in one turn. Text-only historical tool rows stay separate.
 pub(crate) fn metadata(chat: &Chat) -> Value {
     let mut starts = HashMap::new();
-    let mut ended = HashSet::new();
+    let ended = finished_calls(chat);
     for item in &chat.items {
         if matches!(item.kind, Kind::User | Kind::Event)
             && let Some(turn) = item.info.turn
             && item.info.created_ms > 0
         {
             starts.insert(turn, item.info.created_ms);
-        }
-        if let Some(tool) = item.info.tool.as_ref()
-            && tool.phase != ToolPhase::Running
-            && !tool.call_id.is_empty()
-        {
-            ended.insert((item.info.turn, tool.call_id.as_str()));
         }
     }
     let mut result = Vec::with_capacity(chat.items.len());
@@ -92,6 +98,7 @@ struct Entry {
     item: Option<(usize, i64)>,
     body: Value,
     grouped: bool,
+    retained_start: bool,
 }
 #[derive(PartialEq, Eq)]
 struct PlanKey {
@@ -149,6 +156,7 @@ impl Cache {
                     key: name.into(),
                     item: None,
                     grouped: false,
+                    retained_start: false,
                     body,
                 });
             }
@@ -156,6 +164,7 @@ impl Cache {
         if key.older {
             extra(&mut entries, "history", "HistoryLoader");
         }
+        let ended = finished_calls(chat);
         for (index, item) in chat.items.iter().enumerate() {
             let last = index + 1 == chat.items.len();
             if last
@@ -178,6 +187,7 @@ impl Cache {
                         key: group_key.clone(),
                         item: None,
                         grouped: false,
+                        retained_start: false,
                         body: template.unwrap()["header"].clone(),
                     });
                 }
@@ -185,12 +195,17 @@ impl Cache {
                     continue;
                 }
             }
+            let retained_start = item.info.tool.as_ref().is_some_and(|tool| {
+                tool.phase == ToolPhase::Running
+                    && ended.contains(&(item.info.turn, tool.call_id.as_str()))
+            });
             let body = template
                 .map(|t| t["body"].clone())
                 .unwrap_or_else(|| fallback(item.kind));
             entries.push(Entry {
                 key: format!("item-{id}"),
                 item: Some((index, id)),
+                retained_start,
                 grouped: template.is_some_and(|v| v["group"].is_string()),
                 body,
             });
@@ -214,7 +229,7 @@ fn fallback(kind: Kind) -> Value {
             json!([{"type":"MessageBody","format":"markdown"},{"type":"CopyMessage"}])
         }
         Kind::User | Kind::Steering => json!([{"type":"MessageBody","bubble":true}]),
-        Kind::Tool => json!([{"type":"MessageBody","terminal":true,"color":"muted","size":12}]),
+        Kind::Tool => json!([{"type":"ToolRow"}]),
         _ => json!([{"type":"MessageBody","color":"muted","size":13}]),
     }
 }
@@ -426,6 +441,9 @@ impl Row<'_> {
                     .push(row().child(
                         self.toggle(self.entry.key.clone(), name.unwrap_or("Show details")),
                     )),
+                (Some("ToolRow"), Some(item)) if item.kind == Kind::Tool => {
+                    result.push(self.tool_row(item))
+                }
                 (Some("ToolCommand"), Some(item)) => {
                     if let Some(tool) = item.info.tool.as_ref()
                         && let ToolAction::Command { command, .. } = &tool.action
@@ -473,18 +491,24 @@ impl Row<'_> {
                     );
                 }
                 (Some("WorkingIndicator"), None) if self.entry.key == "working" => {
-                    result.push(
-                        row()
-                            .center_y()
-                            .gap(8.)
-                            .child(
-                                rune_kit_core::Spinner::new()
-                                    .size(15.)
-                                    .color(t.accent)
-                                    .build(&Kit::neutral(t.dark)),
-                            )
-                            .child(label(name.unwrap_or("Working…"), 13., 500., t.muted)),
-                    );
+                    // The tool supplies its own spinner. Keep the overall label steady
+                    // between calls instead of flashing a second progress indicator.
+                    let mut bar = row().center_y().gap(8.);
+                    if !self
+                        .window
+                        .chat
+                        .items
+                        .last()
+                        .is_some_and(|item| item.kind == Kind::Tool)
+                    {
+                        bar = bar.child(
+                            rune_kit_core::Spinner::new()
+                                .size(15.)
+                                .color(t.accent)
+                                .build(&Kit::neutral(t.dark)),
+                        );
+                    }
+                    result.push(bar.child(label(name.unwrap_or("Working…"), 13., 500., t.muted)));
                 }
                 _ => {}
             }
@@ -548,6 +572,7 @@ pub(crate) fn render(w: &Window, t: &Theme, presentation: &Value, revision: Revi
                     revision,
                     dark,
                     live,
+                    entry.retained_start,
                     w.disclosure_revision,
                     w.copied == item.map(|m| m.id),
                     item.map(|m| (m.text.len(), m.info.updated_ms)),
@@ -642,6 +667,9 @@ mod tests {
             (3, 2, ToolPhase::Completed),
         ] {
             let tool = ToolActivity {
+                description: None,
+                input: None,
+                details: None,
                 call_id: "one".into(),
                 phase,
                 action: ToolAction::Command {

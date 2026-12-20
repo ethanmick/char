@@ -31,6 +31,7 @@ pub enum Action {
     ResolveProject(RuntimeId, PathBuf),
     Browse(RuntimeId, Uuid, Option<PathBuf>),
     Earlier(SessionRef, i64),
+    ToolDetails(SessionRef, Uuid),
     Run(SessionRef, Guard, Command),
     Retry,
 }
@@ -41,6 +42,7 @@ pub enum Event {
     Registered(Workspace),
     Open(SessionRef, Snapshot),
     Older(SessionRef, Page),
+    ToolDetails(SessionRef, Uuid, Result<Box<ToolActivity>>),
     Delta(SessionRef, i64, String),
     Changed(RuntimeId, Session, Option<Change>, Option<String>),
     Saved(SessionRef, i64, String),
@@ -108,7 +110,10 @@ impl Routes {
 
     pub fn post(&self, id: RuntimeId, action: Action) -> Result<()> {
         let target = match &action {
-            Action::Select(s) | Action::Earlier(s, _) | Action::Run(s, ..) => s.runtime,
+            Action::Select(s)
+            | Action::ToolDetails(s, _)
+            | Action::Earlier(s, _)
+            | Action::Run(s, ..) => s.runtime,
             Action::New(w) => w.runtime,
             Action::Folder(runtime, _)
             | Action::ResolveProject(runtime, _)
@@ -256,6 +261,7 @@ fn drive(
                         let error = match action {
                             Action::Run(id, _, Command::SaveDraft(_)) => Event::SaveError(id, e),
                             Action::Run(id, ..) => Event::CommandError(id, e),
+                            Action::ToolDetails(id, key) => Event::ToolDetails(id, key, Err(e)),
                             Action::Earlier(id, _) => Event::HistoryError(id, e),
                             Action::ResolveProject(..) => Event::Warning(e),
                             _ => Event::OpenError(runtime, e),
@@ -391,6 +397,25 @@ fn handle(client: &Client, action: &Action, events: &Events) -> Result<Option<Ev
                 Uuid::new_v4(),
             )?;
             Event::Open(id, client.open(id.session)?)
+        }
+        Action::ToolDetails(id, key) => {
+            let mut bytes = Vec::new();
+            loop {
+                let Reply::ToolChunk(chunk) =
+                    client
+                        .endpoint
+                        .call(Request::ToolChunk(*id, *key, bytes.len()))?
+                else {
+                    return Err(crate::unexpected());
+                };
+                let n = chunk.len();
+                bytes.extend(chunk);
+                if n < TOOL_CHUNK {
+                    break;
+                }
+            }
+            let tool = serde_json::from_slice(&bytes).map_err(|_| crate::unexpected())?;
+            Event::ToolDetails(*id, *key, Ok(tool))
         }
         Action::Earlier(id, before) => {
             Event::Older(*id, client.page(id.session, Some(*before), 50)?)

@@ -145,7 +145,7 @@ impl Sqlite {
             0 => tx
                 .execute_batch(include_str!("../migrations/001.sql"))
                 .map_err(database("sqlite.migrate.001"))?,
-            1..=5 => {}
+            1..=6 => {}
             _ => {
                 return Err(Failure::new(
                     "sqlite.version",
@@ -170,6 +170,10 @@ impl Sqlite {
             tx.execute_batch(include_str!("../migrations/005.sql"))
                 .map_err(database("sqlite.migrate.005"))?;
         }
+        if version < 6 {
+            tx.execute_batch(include_str!("../migrations/006.sql"))
+                .map_err(database("sqlite.migrate.006"))?;
+        }
         tx.execute_batch("
             INSERT INTO items(session,kind,body,turn,created_ms,updated_ms)
             SELECT id,'status','Interrupted before completion. Check the result before retrying.',run_id,CAST(unixepoch('subsec')*1000 AS INTEGER),CAST(unixepoch('subsec')*1000 AS INTEGER)
@@ -179,6 +183,22 @@ impl Sqlite {
         ").map_err(database("sqlite.recover"))?;
         tx.commit().map_err(database("sqlite.initialize"))?;
         Ok(Self { db, _lock: lock })
+    }
+
+    pub fn tool_chunk(&self, session: SessionId, id: Uuid, offset: usize) -> Result<Vec<u8>> {
+        self.db
+            .query_row(
+                "SELECT substr(d.payload, ?3 + 1, ?4) FROM tool_details d
+             JOIN items i ON i.id=d.item WHERE d.id=?1 AND i.session=?2",
+                params![
+                    id.to_string(),
+                    session,
+                    i64::try_from(offset).unwrap_or(i64::MAX),
+                    char_api::client::TOOL_CHUNK as i64
+                ],
+                |row| row.get(0),
+            )
+            .map_err(database("sqlite.tool_chunk"))
     }
 
     pub fn runtime_id(&self) -> Result<Uuid> {
@@ -358,7 +378,7 @@ impl Sqlite {
                 }
                 add(name, text)?;
             }
-            Write::Tool(tool) => {
+            Write::Tool { row: tool, full } => {
                 let encoded = serde_json::to_string(tool)
                     .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
                 tx.execute(
@@ -366,6 +386,14 @@ impl Sqlite {
                     SELECT id,'tool',?2,run_id,updated_ms,updated_ms,?3 FROM sessions WHERE id=?1",
                     params![id, tool.summary(), encoded],
                 )?;
+                if let (Some(key), Some(full)) = (tool.details, full) {
+                    let payload = serde_json::to_vec(full)
+                        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+                    tx.execute(
+                        "INSERT INTO tool_details(id,item,payload) VALUES(?1,?2,?3)",
+                        params![key.to_string(), tx.last_insert_rowid(), payload],
+                    )?;
+                }
             }
             Write::Delta(text) => {
                 let changed = tx.execute(
@@ -638,6 +666,58 @@ mod tests {
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
         assert_eq!(version, 99);
+    }
+
+    #[test]
+    fn long_tool_details_are_scoped_to_their_session_and_survive_reopening() -> Result<()> {
+        use char_api::{ToolAction, ToolActivity, ToolPhase, client::TOOL_CHUNK};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.sqlite3");
+        let mut db = Sqlite::open(&path)?;
+        let id = db.create_in("harness", "session", None)?.id;
+        let full = ToolActivity {
+            call_id: "read".into(),
+            phase: ToolPhase::Completed,
+            action: ToolAction::Command {
+                command: "長".repeat(2000),
+                read: true,
+            },
+            input: None,
+            output: Some("🪐".repeat(TOOL_CHUNK)),
+            description: None,
+            details: None,
+            exit_code: Some(0),
+            duration_ms: None,
+        };
+        let row = full.preview().unwrap();
+        db.write(
+            id,
+            Activity::Idle,
+            Write::Tool {
+                row: &row,
+                full: Some(&full),
+            },
+        )?;
+        drop(db);
+        let db = Sqlite::open(&path)?;
+        let page = db.history(id, None, 1)?;
+        assert_eq!(page[0].info.tool.as_deref(), Some(&row));
+        let key = row.details.unwrap();
+        assert!(db.tool_chunk(id + 1, key, 0).is_err());
+        let mut bytes = Vec::new();
+        loop {
+            let chunk = db.tool_chunk(id, key, bytes.len())?;
+            if chunk.is_empty() {
+                break;
+            }
+            assert!(chunk.len() <= TOOL_CHUNK);
+            bytes.extend(chunk);
+        }
+        assert_eq!(
+            serde_json::from_slice::<ToolActivity>(&bytes).unwrap(),
+            full
+        );
+        Ok(())
     }
 
     #[test]

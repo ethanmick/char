@@ -102,7 +102,15 @@ pub struct ToolActivity {
     pub action: ToolAction,
     pub duration_ms: Option<u64>,
     pub exit_code: Option<i64>,
-    /// Bounded preview for native disclosure. Never included in view projections.
+    /// Optional harness description. Raw details stay out of UI plugin projections.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Additional input (e.g. MCP arguments) beyond the typed action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<String>,
+    /// Reference to the full record if this is a bounded history preview.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<client::Uuid>,
     pub output: Option<String>,
 }
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,6 +130,46 @@ pub enum ToolAction {
     Search { query: String },
 }
 impl ToolActivity {
+    /// Keep large payloads out of timeline pages and live notifications.
+    pub fn preview(&self) -> Option<Self> {
+        fn shorten(s: &str, limit: usize) -> String {
+            if let Some((end, _)) = s.char_indices().nth(limit) {
+                format!("{}…", &s[..end])
+            } else {
+                s.into()
+            }
+        }
+        let action = match &self.action {
+            ToolAction::Command { command, read } => ToolAction::Command {
+                command: shorten(command, 1024),
+                read: *read,
+            },
+            ToolAction::Search { query } => ToolAction::Search {
+                query: shorten(query, 1024),
+            },
+            ToolAction::Edit { paths } => ToolAction::Edit {
+                paths: paths.iter().take(32).map(|s| shorten(s, 512)).collect(),
+            },
+            other => other.clone(),
+        };
+        let input = self.input.as_deref().map(|s| shorten(s, 1024));
+        let output = self.output.as_deref().map(|s| shorten(s, 4096));
+        if action == self.action && input == self.input && output == self.output {
+            return None;
+        }
+        Some(Self {
+            action,
+            input,
+            output,
+            details: Some(client::Uuid::new_v4()),
+            call_id: self.call_id.clone(),
+            phase: self.phase,
+            duration_ms: self.duration_ms,
+            exit_code: self.exit_code,
+            description: self.description.clone(),
+        })
+    }
+
     pub fn summary(&self) -> String {
         let action = match &self.action {
             ToolAction::Command { command, .. } => command.clone(),

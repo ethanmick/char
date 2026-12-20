@@ -38,7 +38,7 @@ declare module "@char/ui" {
   };
   export const MessageBody: Template<MessageStyle & { format?: "plain" | "markdown" }>;
   export const PlainText: Template<MessageStyle>, MarkdownBody: Template<MessageStyle>;
-  export const ToolCommand: Template;
+  export const ToolCommand: Template, ToolRow: Template;
   export const CopyMessage: Template<{ label?: string }>, ToolOutput: Template<{ label?: string }>;
   export const GroupToggle: Template<{ label: string }>;
   export const WorkingIndicator: Template<{ label?: string }>, HistoryLoader: Template<{ label?: string }>;

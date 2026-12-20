@@ -387,6 +387,12 @@ impl Chat {
     pub fn create(&mut self, w: WorkspaceRef) {
         self.open(w.runtime, Action::New(w));
     }
+    pub fn load_tool(&mut self, key: Uuid) {
+        if let Some(id) = self.selected {
+            self.post(id.runtime, Action::ToolDetails(id, key));
+        }
+    }
+
     pub fn earlier(&mut self) {
         if self.online()
             && self.older
@@ -706,6 +712,23 @@ impl Chat {
                 self.older = page.older;
             }
             Event::Older(..) => {}
+            Event::ToolDetails(id, key, result) => {
+                if self.selected == Some(id)
+                    && let Some(item) = self.items.iter_mut().find(|item| {
+                        item.info
+                            .tool
+                            .as_ref()
+                            .is_some_and(|t| t.details == Some(key))
+                    })
+                {
+                    match result {
+                        Ok(tool) => item.info.tool = Some(tool),
+                        Err(error) => {
+                            self.errors.insert(id, error);
+                        }
+                    }
+                }
+            }
             Event::Accepted(id, revision) => {
                 if let Some(pending) = self.pending.get_mut(&id) {
                     pending.revision = Some(revision);

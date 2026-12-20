@@ -54,6 +54,9 @@ impl Harness for Scripted {
             {
                 for phase in [ToolPhase::Running, ToolPhase::Completed] {
                     run.tools.push_back(ToolActivity {
+                        description: None,
+                        input: None,
+                        details: None,
                         call_id: id.into(),
                         phase,
                         action: ToolAction::Command {
@@ -66,6 +69,48 @@ impl Harness for Scripted {
                     });
                 }
             }
+            run.queue("**Complete** · No commands were executed.");
+        } else if text == "inspect tools" {
+            for phase in [ToolPhase::Running, ToolPhase::Completed] {
+                run.tools.push_back(ToolActivity {
+                    call_id: "read".into(),
+                    phase,
+                    description: Some("Read README.md".into()),
+                    action: ToolAction::Command {
+                        command: "/bin/zsh -lc 'cat README.md'".into(),
+                        read: true,
+                    },
+                    exit_code: (phase == ToolPhase::Completed).then_some(0),
+                    duration_ms: None,
+                    details: None,
+                    input: None,
+                    output: (phase == ToolPhase::Completed)
+                        .then(|| format!("{}End of file", "Sample output. ".repeat(300))),
+                });
+            }
+            run.tools.push_back(ToolActivity {
+                call_id: "repo".into(),
+                phase: ToolPhase::Completed,
+                description: Some("Look up the repository".into()),
+                action: ToolAction::Mcp {
+                    server: "github".into(),
+                    tool: "github.get_repo".into(),
+                },
+                input: Some(r#"{"name":"char"}"#.into()),
+                output: Some("char".into()),
+                exit_code: None,
+                duration_ms: Some(83),
+                details: None,
+            });
+            run.tools.push_back(ToolActivity {
+                call_id:"test".into(),phase:ToolPhase::Failed,description:None,
+                action:ToolAction::Command {
+                    command:"/bin/bash -lc 'cargo test --workspace --all-features --locked --package char-desktop --test conversation\n'".into(),
+                    read:false
+                },
+                exit_code:Some(1),duration_ms:Some(241),input:None,details:None,
+                output:Some("Simulated test failure".into()),
+            });
             run.queue("**Complete** · No commands were executed.");
         } else if text == "permission" {
             run.approval = Some(false);
