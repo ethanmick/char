@@ -119,7 +119,10 @@ executable, such as `target/Char.app/Contents/MacOS/char`.
 
 On macOS, the terminal client forwards `char ui` and `char sidebar` to
 `/Applications/Char.app/Contents/MacOS/char`. Plain `char` starts the terminal
-client. If you only have Char.app, add its executable directory to your shell
+client. The terminal client accepts `--home DIR` before or after the command
+to select a different profile. The desktop executable uses `CHAR_HOME` directly.
+
+If you only have Char.app, add its executable directory to your shell
 path to run the desktop commands directly. In that setup, plain `char` opens
 the desktop app.
 

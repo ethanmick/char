@@ -197,7 +197,9 @@ fn main() {
         return;
     }
     if first.as_deref() == Some(std::ffi::OsStr::new("sidebar")) {
-        if let Err(e) = char_ui_runtime::manage(ui.as_deref(), std::env::args().nth(2).as_deref()) {
+        let mut args = std::env::args().skip(2);
+        let action = args.next().filter(|_| args.next().is_none());
+        if let Err(e) = char_ui_runtime::manage(ui.as_deref(), action.as_deref()) {
             eprintln!("{e}");
             std::process::exit(1);
         }
