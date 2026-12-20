@@ -67,7 +67,7 @@ impl View {
                         w.projected.set(None);
                     }
                     if ok {
-                        if mount && name == "Chat" {
+                        if mount && char_ui_runtime::workspace_root(name) {
                             w.menu_shortcuts = keys;
                         }
                         if mount
@@ -181,7 +181,7 @@ impl View {
         for op in batch.ops {
             if let Op::Create { node, .. } | Op::Props { node, .. } = &op
                 && matches!(node.kind, Widget::Mount { .. })
-                && self.name != "Chat"
+                && !char_ui_runtime::workspace_root(self.name)
             {
                 return false;
             }
@@ -381,7 +381,8 @@ fn validate(node: &Component) -> Option<NodeKind> {
     Some(match &node.kind {
         Widget::Sidebar | Widget::Region => NodeKind::Col,
         Widget::Mount { name, .. }
-            if name != "Chat" && char_ui_runtime::REGIONS.iter().any(|(n, _)| n == name) =>
+            if !char_ui_runtime::workspace_root(name)
+                && char_ui_runtime::REGIONS.iter().any(|(n, _)| n == name) =>
         {
             NodeKind::Box
         }
@@ -644,7 +645,7 @@ pub(super) fn dispatch(w: &mut Window, tx: &mut Tx, command: Command, target: &s
             w.chat.archive()
         }
         Command::Restore if online && archived => w.chat.restore(),
-        Command::Folder => w.folder(tx),
+        Command::Folder if !w.customizing => w.folder(tx),
         Command::Toggle => w.toggle(tx),
         Command::Find => {
             w.find_on_open = w.chat.loading();
@@ -1116,7 +1117,7 @@ fn cached(w: &Window, t: &Theme, side: &View, id: NodeId, selected: bool, width:
         };
         for &child in tree.children_of(id).unwrap_or_default() {
             if let Some(Widget::Mount { name, .. }) = side.nodes.get(&child).map(|n| &n.kind)
-                && side.name == "Chat"
+                && char_ui_runtime::workspace_root(side.name)
                 && name != "Sidebar"
             {
                 result = view::attach(w, t, name, width, result);

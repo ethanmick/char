@@ -17,8 +17,16 @@ use std::{
 use worker::Worker;
 
 pub const DEFAULT: &str = include_str!("../../../plugins/workspaces/chat/src/Sidebar.tsx");
+pub fn workspace_root(name: &str) -> bool {
+    matches!(name, "Chat" | "Customize")
+}
+
 pub const REGIONS: &[(&str, &str)] = &[
     ("Sidebar", DEFAULT),
+    (
+        "Customize",
+        include_str!("../../../plugins/workspaces/chat/src/Customize.tsx"),
+    ),
     (
         "Chat",
         include_str!("../../../plugins/workspaces/chat/src/Chat.tsx"),
@@ -318,7 +326,7 @@ fn commit(
     }
     let (accepted, ack) = mpsc::channel();
     publish(Ok(Batch {
-        shortcuts: if mount && region == "Chat" {
+        shortcuts: if mount && workspace_root(region) {
             registry::shortcuts(path).unwrap_or_default()
         } else {
             vec![]
@@ -349,7 +357,7 @@ pub fn start(
         model.merge(&first);
         // The workspace receives both the navigation catalog and the initial
         // window projection. Give the first render both even on a cold start.
-        while region == "Chat" && !model.fields.contains_key("session") {
+        while workspace_root(region) && !model.fields.contains_key("session") {
             let Ok(Message::Update(next)) = rx.recv() else {
                 return;
             };

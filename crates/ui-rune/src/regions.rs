@@ -21,8 +21,19 @@ pub(super) struct ProjectionKey {
 }
 
 impl Window {
+    pub(super) fn root(&self) -> &'static str {
+        if self.customizing {
+            "Customize"
+        } else {
+            "Chat"
+        }
+    }
+
     pub(super) fn mount_views(&mut self, handle: rune::AppHandle<Window>) {
         for &(name, default) in char_ui_runtime::REGIONS {
+            if char_ui_runtime::workspace_root(name) && name != self.root() {
+                continue;
+            }
             let path = self.ui_dir.as_ref().map(|p| p.join(format!("{name}.tsx")));
             let view = renderer::View::start(name, default, path, handle.clone());
             if name == "Sidebar" {
@@ -31,7 +42,7 @@ impl Window {
                 self.regions.insert(name, view);
             }
         }
-        self.sidebar.connect_catalog(&self.regions["Chat"]);
+        self.sidebar.connect_catalog(&self.regions[self.root()]);
         self.projected.set(None);
         self.projected_items.set(None);
     }
@@ -228,7 +239,7 @@ impl Window {
             != Some(self.item_revision.get());
         for (&name, view) in &self.regions {
             let mut data = common.clone();
-            if name == "Chat"
+            if name == self.root()
                 || name == "Composer"
                 || view
                     .widgets()
@@ -243,7 +254,8 @@ impl Window {
                     let setup=&current?.session.setup;
                     if setup.started {return None}
                     Some(json!({"value":setup.options.get(&p.plugin).unwrap_or(&p.local),"local":p.local,
-                        "base":p.default_base.as_ref().unwrap_or(&p.current),"current":p.current,"branches":p.branches}))
+                        "base":p.default_base.as_ref().unwrap_or(&p.current),"current":p.current,
+                        "currentBranch":p.current_branch,"branches":p.branches}))
                 }));
             }
             let mut previous = view.previous.borrow_mut();

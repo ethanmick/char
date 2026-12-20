@@ -414,6 +414,16 @@ fn worktree_configuration_survives_restarts_and_new_chat_uses_the_project() -> R
     let mut client = Client::open(home.path(), &folder)?;
     let project_id = client.chat.host().unwrap().workspaces[0].id;
     let id = client.chat.selected.unwrap();
+    assert_eq!(
+        client
+            .chat
+            .worktree
+            .as_ref()
+            .unwrap()
+            .current_branch
+            .as_deref(),
+        Some("main")
+    );
     let base = client
         .chat
         .worktree

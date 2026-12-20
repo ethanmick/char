@@ -333,17 +333,18 @@ impl Worker {
                                 .setup
                                 .options
                                 .contains_key(worktree::ID)
-                                .then(Vec::new)
+                                .then(worktree::Branches::default)
                         })
                         .map(|branches| WorktreePicker {
                             default_base: session
                                 .project()
                                 .and_then(worktree::default_base)
-                                .filter(|base| branches.iter().any(|(id, _)| id == base)),
+                                .filter(|base| branches.choices.iter().any(|(id, _)| id == base)),
                             plugin: worktree::ID.into(),
                             local: worktree::LOCAL.into(),
                             current: worktree::CURRENT.into(),
-                            branches,
+                            current_branch: branches.current,
+                            branches: branches.choices,
                         })
                 } else {
                     None

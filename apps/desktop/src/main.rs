@@ -129,6 +129,45 @@ fn connect(shell: Registration, target: &Target, profile: Profile) -> Result<(Ch
     chat.dev_copy = dev_copy;
     Ok((chat, driver))
 }
+
+fn customize() -> Result<(Chat, Driver)> {
+    let problem = |e: std::io::Error| {
+        Failure::new(
+            "customize.workspace",
+            "Char couldn’t open your UI folder. Check its permissions and retry.",
+            format!("Prepare customization workspace: {e}"),
+        )
+    };
+    let home =
+        char_host::home().ok_or_else(|| problem(std::io::Error::other("missing profile path")))?;
+    let ui = home.join("ui");
+    let instructions = char_ui_runtime::manage::agent(&ui).map_err(problem)?;
+    let local = char_host::customization(&home, instructions).map_err(|mut failure| {
+        match failure.site.as_str() {
+            "profile.create" | "profile.open" => {
+                failure.message =
+                    "Check that Char can save chats in your customize folder, then retry.".into()
+            }
+            "profile.lock" => {
+                failure.message =
+                    "Quit the other copy of Char when its work finishes, then retry.".into()
+            }
+            _ => {}
+        }
+        failure.condition = format!(
+            "Open customization history: {} · {}",
+            failure.site, failure.condition
+        );
+        failure.site = "desktop.customize.open".into();
+        failure
+    })?;
+    std::fs::create_dir_all(&ui).map_err(problem)?;
+    let folder = ui.canonicalize().map_err(problem)?;
+    let (routes, catalog, first, driver) =
+        char_host::workspace(local, &folder, Default::default())?;
+    Ok((Chat::attach(routes, catalog, first), driver))
+}
+
 fn main() {
     if char_host::runtime_entry() {
         return;
@@ -201,9 +240,14 @@ fn main() {
     let shared = target.clone();
     let workspace = char_ui_rune::workspace(
         move |profile| connect(shell, &shared, profile),
-        path,
+        path.clone(),
         shell.background.then_some(profile),
     );
+    let workspace = if shell.id == shell::DESKTOP.id {
+        char_ui_rune::with_customize(workspace, customize, path)
+    } else {
+        workspace
+    };
     let workspace = Workspace::new(workspace);
     if let Err(failure) = choice
         && target.get().is_some()
