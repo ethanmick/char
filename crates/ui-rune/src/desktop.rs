@@ -300,42 +300,37 @@ impl Window {
         {
             let result = self.chat.try_start_in(id.runtime, self.chat.folder.clone());
             self.finish_folder_choice(result, tx);
-        } else if self.picker.is_none() {
+        } else if !self.customizing && self.picker.is_none() {
             self.folder(tx);
         }
     }
 
     fn local_folder(&mut self, runtime: char_api::client::RuntimeId, tx: &mut Tx) {
-        self.close_picker();
+        // Keep the local folder list behind the system dialog until the
+        // request is accepted, so an immediate rejection can return to it.
         tx.open_folder(
             FileDialogOptions {
                 title: "New chat in folder".into(),
                 directory: self
                     .chat
                     .selected
-                    .filter(|id| self.chat.is_local(id.runtime))
+                    .filter(|id| id.runtime == runtime && !self.chat.folder.as_os_str().is_empty())
                     .map(|_| self.chat.folder.clone()),
                 ..Default::default()
             },
             move |w: &mut Window, result, tx| {
-                match result {
-                    Ok(Some(path)) => {
-                        let result = w
-                            .chat
-                            .try_start_in(runtime, path.canonicalize().unwrap_or(path));
-                        w.finish_folder_choice(result, tx);
-                        return;
-                    }
-                    Ok(None) => {}
-                    Err(e) => {
-                        w.chat.global = Some(Failure::new(
-                            "desktop.folder",
-                            "Couldn’t open that folder. Try another folder.",
-                            format!("folder picker failed: {e:?}"),
-                        ))
-                    }
-                }
-                w.focus_composer(tx);
+                let request = match result {
+                    Ok(Some(path)) => w
+                        .chat
+                        .try_start_in(runtime, path.canonicalize().unwrap_or(path)),
+                    Ok(None) => return w.dismiss_picker(tx),
+                    Err(e) => Err(Failure::new(
+                        "desktop.folder",
+                        "Couldn’t open that folder. Try another folder.",
+                        format!("folder picker failed: {e:?}"),
+                    )),
+                };
+                w.finish_folder_choice(request, tx);
             },
         );
     }
@@ -364,7 +359,9 @@ impl Window {
     }
 
     fn toggle(&mut self, tx: &mut Tx) {
-        self.close_picker();
+        if self.picker.is_some() {
+            self.dismiss_picker(tx);
+        }
         if self.narrow.get() {
             self.drawer = !self.drawer
         } else {

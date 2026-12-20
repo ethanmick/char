@@ -906,3 +906,69 @@ fn failed_remote_open_returns_to_the_draft_unless_search_has_focus() {
         rt.update(|_, tx| assert_eq!(tx.focused(), Some(if search { "search" } else { "input" })));
     }
 }
+
+#[test]
+fn local_dialog_omits_empty_start_path_and_keeps_rejected_choices_retryable() {
+    let mut w = window(session_data("Chat"));
+    w.chat.selected = Some(w.chat.threads[0].id);
+    let mut rt = Runtime::new(w, view::render, (1100., 760.), Env::new(true, 1.));
+    rt.update(|w, tx| w.folder(tx));
+    rt.frame(0.);
+    rt.click("browse");
+    rt.frame(0.1);
+    assert!(rt.file_dialog().unwrap().1.directory.is_none());
+    // This fixture has no live sender, so the request fails immediately.
+    rt.resolve_file_dialog(Some("/project".into())).unwrap();
+    rt.frame(0.4);
+    rt.click("back-choice");
+    rt.frame(0.4);
+    rt.click("browse");
+    rt.frame(0.1);
+    rt.resolve_file_dialog(None).unwrap();
+    rt.frame(0.1);
+    rt.update(|w, tx| {
+        assert!(w.picker.is_none());
+        assert_eq!(tx.focused(), Some("input"));
+    });
+}
+
+#[test]
+fn customization_never_falls_back_to_folder_selection() {
+    let mut w = window(session_data("Chat"));
+    w.customizing = true;
+    let mut rt = Runtime::new(w, view::render, (480., 620.), Env::new(true, 1.));
+    rt.update(|w, tx| {
+        w.new_chat(tx);
+        assert!(w.picker.is_none());
+        w.chat.selected = Some(w.chat.threads[0].id);
+        w.chat.hosts[0].online = false;
+        w.new_chat(tx);
+        assert!(w.picker.is_none());
+    });
+}
+
+#[test]
+fn sidebar_shortcut_dismisses_the_picker_and_refocuses_the_editor() {
+    for width in [580., 1100.] {
+        let mut w = window(session_data("Chat"));
+        w.chat.selected = Some(w.chat.threads[0].id);
+        let mut rt = Runtime::new(w, view::render, (width, 760.), Env::new(true, 1.));
+        rt.frame(0.);
+        rt.update(|w, tx| w.folder(tx));
+        rt.frame(0.1);
+        rt.update(|w, tx| assert!(w.key(&Key::Command('b').into(), tx)));
+        rt.frame(0.1);
+        rt.update(|w, tx| {
+            assert!(w.picker.is_none());
+            assert_eq!(w.drawer, width == 580.);
+            assert_eq!(w.hidden, width == 1100.);
+            assert_eq!(tx.focused(), Some("input"));
+        });
+        rt.key(Key::Text("visible".into()).into());
+        rt.frame(0.1);
+        rt.update(|w, _| {
+            assert_eq!(w.input.text.as_str(), "visible");
+            assert!(!w.drawer);
+        });
+    }
+}

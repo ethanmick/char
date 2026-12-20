@@ -47,6 +47,8 @@ pub(super) fn editor(w: &Window, t: &Theme, placeholder: &str, name: &str) -> El
     })
     .on_edit(|w: &mut Window| &mut w.input)
     .on_input_change(|w: &mut Window, _| {
+        // A keyboard shortcut can return focus while the drawer covers the draft.
+        w.drawer = false;
         w.chat.edit(w.input.text.to_string());
         w.sync_sidebar();
     })
