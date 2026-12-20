@@ -135,6 +135,21 @@ in a `Row`. Read `useRegion().worktree?.currentBranch` for the branch at
 session open. Omit the label if detached or unavailable. The `current`
 field is the HEAD selection ID, and `value` is the selected base or Local.
 
+The [Freehand UI manifest](../plugins/harnesses/freehand/ui/plugin.json)
+places `local.freehand#settings` in `composer.below`. Move or hide that row
+independently of `local.freehand#menu`, which wraps `composer.Harness` to
+append actions to the runtime’s harness choices. A harness menu wrapper
+passes the updated `options` and `help` to `Inherited`. Disabling
+`local.freehand` in the UI profile removes both contributions and leaves
+the runtime harness installed.
+
+Older Composer exports inherit these controls through `HarnessLabel` and
+`composer.below`. The Composer region now provides `harnessChoices` and
+`freehand` (local connection and billing status) through `useRegion()`.
+Custom views reading `session.chooseHarness`, `session.freehandSettings`,
+`session.connected` or `session.billing` should use those region fields
+instead. The old optional fields are no longer populated.
+
 ### Regions and native controls
 
 Each region has a separate retained React tree, worker and callback generation.

@@ -135,8 +135,24 @@ export function workspaceComponents(ui) {
       )
     );
   }
-  function HarnessLabel() {
+  function HarnessMenu({ options, help }) {
     const { session } = useRegion();
+    if (!session) return null;
+    if (options.length) {
+      return (
+        <Menu
+          control="harness"
+          command="harness"
+          label={"Harness: " + session.harness}
+          help={help}
+          value={session.harnessId ?? ""}
+          options={options}
+        >
+          <Icon name="terminal" />
+          <Text color="ink" weight={510}>{session.harness}</Text>
+        </Menu>
+      );
+    }
     return (
       <Row px={6}>
         <Icon name="terminal" />
@@ -144,6 +160,15 @@ export function workspaceComponents(ui) {
           {session.harness}
         </Text>
       </Row>
+    );
+  }
+  // Older Composer exports already use HarnessLabel as their fallback.
+  // Keep the extension point here so they inherit the current picker too.
+  function HarnessLabel() {
+    const { harnessChoices } = useRegion();
+    if (!harnessChoices) return <HarnessMenu options={[]} />;
+    return (
+      <ui.Part name="composer.Harness" fallback={HarnessMenu} options={harnessChoices} help="Choose a harness" />
     );
   }
   function FolderButton() {

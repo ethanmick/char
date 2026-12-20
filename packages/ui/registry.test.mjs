@@ -77,3 +77,30 @@ assert.throws(() => mount({modules:{"Sidebar.tsx":'import Outside from "../secre
 assert.throws(() => mount({modules:{"Sidebar.tsx":'import {useStore} from "@char\/ui"; export default () => useStore("bad",0)[1](1);'}})(data),
   /Invalid preference action/);
 console.log("UI registry: project groups, pins, local imports, preferences, wrappers, ordering and command ownership passed");
+
+// Chat must render a runtime's harness choices without installing the harness's UI.
+const composer = readFileSync("../../plugins/workspaces/chat/src/Composer.tsx", "utf8");
+const freehandSource = file => readFileSync("../../plugins/harnesses/freehand/ui/" + file, "utf8");
+const freehand = JSON.parse(freehandSource("plugin.json"));
+freehand.modules = Object.fromEntries(freehand.contributes.map(({entry}) => [entry, freehandSource(entry)]));
+const current = {harnessId:"local.freehand#harness", harness:"Freehand"};
+const plan = {billing:"ChatGPT plan", connected:true};
+function controls(harnessChoices, plugins, status = plan) {
+  const render = context.Char.mount({
+    region:"Composer", entry:"Composer.tsx", modules:{"Composer.tsx":composer}, plugins,
+  }, "Region");
+  const ops = render({state:"ready", width:720, folder:"Sample", session:current, harnessChoices, freehand:status});
+  return {
+    row:ops.some(op => op.control === "freehand-settings"),
+    menu:plain(ops.find(op => op.control === "harness")?.options ?? []),
+  };
+}
+const choices = [["org.sample#harness","Sample"], [current.harnessId,current.harness]];
+assert.deepEqual(controls(choices, []), {row:false, menu:choices});
+assert.deepEqual(controls(choices, [freehand], null), {row:false, menu:choices});
+assert.deepEqual(controls([], [freehand]), {
+  row:true, menu:[["settings","Freehand settings…"],["usage","Manage usage…"]],
+});
+assert.deepEqual(controls([], [freehand], {...plan, billing:"API credits"}), {
+  row:true, menu:[["settings","Freehand settings…"]],
+});

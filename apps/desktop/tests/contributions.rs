@@ -108,3 +108,98 @@ fn one_plugin_spans_regions_and_shortcuts_without_claiming_the_editor() {
     let ui = render(home, json!([]));
     assert!(ui.iter().any(|item| item["key"] == "add-ticket"));
 }
+
+#[test]
+fn freehand_settings_follow_composer_placements_independently_of_the_harness_picker() {
+    let profile = tempfile::tempdir().unwrap();
+    let home = profile.path();
+    fs::write(
+        home.join("config.json"),
+        json!({"default_harness":"local.freehand#harness","embedded":true}).to_string(),
+    )
+    .unwrap();
+    fs::create_dir(home.join("ui")).unwrap();
+    let configure = |settings: Value| {
+        fs::write(home.join("ui/profile.json"), settings.to_string()).unwrap();
+    };
+
+    configure(json!({"place":[{"id":"local.freehand#settings","slot":"composer.above"}]}));
+    let moved = render(home, json!([]));
+    let top = |key: &str| {
+        moved.iter().find(|e| e["key"] == key).unwrap()["rect"][1]
+            .as_f64()
+            .unwrap()
+    };
+    assert!(top("freehand-settings") < top("composer"));
+    assert_eq!(
+        moved
+            .iter()
+            .filter(|e| e["key"] == "freehand-settings")
+            .count(),
+        1
+    );
+
+    configure(json!({"hide":["local.freehand#settings"]}));
+    let menu = render(
+        home,
+        json!([
+            {"t":0.25,"type":"tap","key":"harness","wait_s":4},
+            {"t":0.55,"type":"menu-pick","id":"settings"},
+            {"t":0.85,"type":"tap","key":"cancel-settings","wait_s":3}
+        ]),
+    );
+    assert!(
+        menu.iter()
+            .any(|e| e["key"] == "input" && e["focused"] == true)
+    );
+    assert!(menu.iter().all(|e| e["key"] != "freehand-settings"));
+
+    configure(json!({"disabled":["local.freehand"]}));
+    let disabled = render(home, json!([]));
+    assert!(disabled.iter().all(|e| e["key"] != "freehand-settings"));
+    assert!(disabled.iter().any(|e| e["key"] == "harness"
+        && e["label"] == "Harness: Freehand"
+        && e["help"] == "Choose a harness"));
+}
+
+#[test]
+fn exported_composer_keeps_only_the_contributed_freehand_row() {
+    let profile = tempfile::tempdir().unwrap();
+    let home = profile.path();
+    fs::write(
+        home.join("config.json"),
+        json!({"default_harness":"local.freehand#harness","embedded":true}).to_string(),
+    )
+    .unwrap();
+    fs::create_dir(home.join("ui")).unwrap();
+    // Before the plugin owned this row, ui init Composer exported both the
+    // inline condition and a slot below it. Keep the user's editor override.
+    fs::write(
+        home.join("ui/Composer.tsx"),
+        r#"
+      import {Composer, HarnessLabel, MessageEditor, Row, Text, Slot, useRegion} from "@char/ui";
+      export default function CustomComposer() {
+        const {session} = useRegion();
+        if (!session) return null;
+        return <>
+          <Composer>
+            <MessageEditor placeholder="Custom draft" />
+            {session.chooseHarness ? <Text>Legacy picker</Text> : <HarnessLabel />}
+          </Composer>
+          {session.harnessId === "local.freehand#harness" && session.freehandSettings && (
+            <Row control="freehand-info"><Text>Legacy settings</Text></Row>
+          )}
+          <Slot name="composer.below" session={session} />
+        </>;
+      }
+    "#,
+    )
+    .unwrap();
+    let ui = render(home, json!([]));
+    assert!(ui.iter().any(|e| e["key"] == "freehand-settings"));
+    assert!(
+        ui.iter()
+            .any(|e| e["key"] == "harness" && e["label"] == "Harness: Freehand")
+    );
+    assert!(ui.iter().all(|e| e["text"] != "Legacy settings"));
+}
