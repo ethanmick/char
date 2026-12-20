@@ -17,7 +17,10 @@ use transport::Server;
 
 pub const ID: &str = "local.codex#harness";
 const FORMAT: &str = "codex/thread-v1";
-pub struct Codex;
+#[derive(Default)]
+pub struct Codex {
+    pub instructions: Option<String>,
+}
 
 #[derive(Serialize, Deserialize)]
 struct Binding {
@@ -119,6 +122,7 @@ impl Harness for Codex {
             cwd,
             binding,
             user: String::new(),
+            instructions: self.instructions.clone(),
             prompt: input.text().to_owned(),
             stage: Stage::New,
             since: Instant::now(),
@@ -150,6 +154,7 @@ struct CodexRun {
     cwd: PathBuf,
     binding: Option<Binding>,
     user: String,
+    instructions: Option<String>,
     prompt: String,
     stage: Stage,
     since: Instant,
@@ -226,6 +231,9 @@ impl CodexRun {
                     "sandbox": "danger-full-access",
                     "approvalPolicy": "never",
                 });
+                if let Some(instructions) = &self.instructions {
+                    params["developerInstructions"] = json!(instructions);
+                }
                 let method = if let Some(b) = &self.binding {
                     params["threadId"] = json!(b.thread);
                     params["excludeTurns"] = json!(true);

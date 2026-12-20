@@ -127,6 +127,14 @@ button, hides the harness label and selects project grouping.
   A wrapper receives the next implementation as `Inherited`. Calling the part
   resolver again from inside its wrapper would recurse.
 
+For example, move `local.worktree#setup` to `composer.above` using `place`.
+Hide both `local.chat#harness` and `local.chat#separator` to remove the
+main harness label. To add a branch label beside the setup controls, wrap
+`worktree.Mode` in the Composer region. Render `Inherited` and a `Text`
+in a `Row`. Read `useRegion().worktree?.currentBranch` for the branch at
+session open. Omit the label if detached or unavailable. The `current`
+field is the HEAD selection ID, and `value` is the selected base or Local.
+
 ### Regions and native controls
 
 Each region has a separate retained React tree, worker and callback generation.
@@ -138,6 +146,7 @@ archive only that file. Launch with `CHAR_SAFE=1` to bypass local customization.
 | Root | Public extension points |
 | --- | --- |
 | [Chat](../plugins/workspaces/chat/src/Chat.tsx) | Workspace layout, additional panels, `workspace.inspector` and [comparison views](../packages/ui/Compare.tsx). |
+| [Customize](../plugins/workspaces/chat/src/Customize.tsx) | Floating chat with its own `customize.Welcome` and `customize.Editor` parts, plus `customize.prompts`, `customize.tools` and `customize.actions` slots. |
 | [Sidebar](../plugins/workspaces/chat/src/Sidebar.tsx) | Parts, session organization, host and folder rows, actions, pinning, accessories and footer. |
 | [Header](../plugins/workspaces/chat/src/Header.tsx) | `header.Title`, `header.actions` and `local.chat#archive`. |
 | [Welcome](../plugins/workspaces/chat/src/Welcome.tsx) | `welcome.Greeting`, `welcome.prompts` and `Prompt` to add text to a draft. |
@@ -145,11 +154,20 @@ archive only that file. Launch with `CHAR_SAFE=1` to bypass local customization.
 | [Conversation](../plugins/workspaces/chat/src/Conversation.tsx) | [Message renderers, Markdown, plain text, highlights, filtering, rollups and grouping](conversation-plugins.md). |
 | [Notices](../plugins/workspaces/chat/src/Notices.tsx) | Add contextual controls to `notices.before` and `notices.after` around native diagnostics and approval decisions. |
 
+Choose **Char → Customize…** for the floating window. It shares the profile,
+plugins, shortcuts, Sidebar, Conversation and Notices with the main window.
+Target `"region":"Customize"` to add controls to the panel only. Its editor
+is independent of the main Composer. Hide a suggested prompt by adding
+`local.chat#customize.harness` or `local.chat#customize.group` to `hide`.
+Use short labels or icon buttons in `customize.actions` so the title fits
+at minimum width. Use `ui show Customize`, `ui init Customize` and `ui restore Customize`
+to inspect, override and recover its layout.
+
 An entry can be replaced or wrapped by its region name, for example
 `"region":"Header", "part":"Header"`. The sidebar entry returns one
 `Sidebar`. Other entries can return a fragment. A view can consume
 `useRegion()` for metadata and `useSelectedSession()` for the current
-selection. The session catalog belongs to Chat and Sidebar. Message content,
+selection. The session catalog belongs to Chat, Customize and Sidebar. Message content,
 private drafts, focus, native menus and selection remain in the client.
 The iPhone [setup contribution](iphone-plugins.md) has a smaller, separate
 surface. The host does not run desktop plugin directories on a phone.

@@ -23,6 +23,7 @@ const _: fn() -> rune::FileDialogs = rune::FileDialogs::native;
 
 #[derive(Default)]
 pub struct Window {
+    customizing: bool,
     background: bool,
     profile: Profile,
     on_recovery: Option<Box<dyn FnOnce()>>,
@@ -437,21 +438,59 @@ pub fn workspace(
     ui_dir: Option<std::path::PathBuf>,
     background: Option<Profile>,
 ) -> rune::App<Window> {
+    chat_window(Box::new(start), ui_dir, background, false)
+}
+
+/// Attach one lazily connected, independently closable secondary window. Rune
+/// keeps its state on close, but it never keeps the primary app alive.
+pub fn with_customize(
+    mut app: rune::App<Window>,
+    start: impl Fn() -> Result<(Chat, Driver)> + Send + 'static,
+    ui_dir: Option<std::path::PathBuf>,
+) -> rune::App<Window> {
+    let panel = chat_window(Box::new(move |_| start()), ui_dir, None, true).windowless();
+    let (handle, _) = app.window(
+        rune::WindowSpec::from_app("customize", panel)
+            .options(rune::WindowOptions::default().always_on_top(true)),
+    );
+    app.menu_item(
+        rune::MenuItem::with_action("Customize…", move |_, _| {
+            handle.update(|_, tx| tx.focus("input", false));
+            handle.open();
+        })
+        .id("customize"),
+    )
+}
+
+fn chat_window(
+    start: Start,
+    ui_dir: Option<std::path::PathBuf>,
+    background: Option<Profile>,
+    customizing: bool,
+) -> rune::App<Window> {
+    let (title, size, minimum) = if customizing {
+        ("Customize Char", (480., 620.), (380., 440.))
+    } else {
+        ("Char", (1100., 760.), (580., 440.))
+    };
     let spec = AppSpec {
-        min_size: Some((580., 440.)),
+        min_size: Some(minimum),
         on_key: Some(Window::key),
-        ..AppSpec::new("Char", (1100., 760.), Window::default, view::render)
+        ..AppSpec::new(title, size, Window::default, view::render)
     };
     let app = rune::App::new(spec);
     let mut state = Window {
-        background: background.is_some(),
+        customizing,
+        background: background.is_some() || customizing,
         profile: background.unwrap_or_default(),
-        start: Some(Box::new(start)),
+        start: Some(start),
         ui_dir,
         handle: Some(app.handle()),
         ..Window::default()
     };
-    state.connect();
+    if !customizing {
+        state.connect();
+    }
     let handle = app.handle();
     app.with_state(state)
         .chrome(rune::Chrome {
@@ -459,7 +498,14 @@ pub fn workspace(
             traffic_lights: Some((14., 19.)),
             drag_regions: true,
         })
-        .on_ready(move |_| handle.update(|_, tx| tx.focus("input", false)))
+        .on_ready(move |_| {
+            handle.update(|w, tx| {
+                if w.customizing && !w.chat.connected() {
+                    w.connect();
+                }
+                tx.focus("input", false);
+            })
+        })
         .on_quit_cleanup(Duration::from_secs(3), |s, cleanup, _| {
             s.chat.disconnect();
             let worker = s.worker.take();

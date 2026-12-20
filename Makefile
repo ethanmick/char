@@ -1,4 +1,4 @@
-.PHONY: ui-inspect ui-show ui-init ui-restore ui-types ios-demo dev dev-cli dev-ember dev-db ember ember-separate bench-sidebar sidebar sidebar-grouped sidebar-restore test-sidebar desktop cli build release test test-ui help remote ios ios-build ios-device ios-install
+.PHONY: ui-docs ui-agent ui-inspect ui-show ui-init ui-restore ui-types ios-demo dev dev-cli dev-ember dev-db ember ember-separate bench-sidebar sidebar sidebar-grouped sidebar-restore test-sidebar desktop cli build release test test-ui help remote ios ios-build ios-device ios-install
 
 desktop: ## Build and run the desktop app
 	cargo run --locked -p char-desktop
@@ -16,6 +16,12 @@ dev dev-cli dev-ember dev-db:
 	@./scripts/dev $@
 
 VIEW ?= Chat
+ui-docs: ## List the bundled docs, or read one with DOC=docs/ui-composition.md
+	cargo run --quiet --locked -p char-desktop -- ui docs $(if $(DOC),"$(DOC)")
+
+ui-agent: ## Print the customization guide for an agent
+	cargo run --quiet --locked -p char-desktop -- ui agent
+
 ui-inspect: ## List installed UI views, slots, plugins, commands and active shell
 	cargo run --quiet --locked -p char-desktop -- ui inspect
 

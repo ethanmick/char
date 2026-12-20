@@ -13,7 +13,7 @@ type Result<T> = std::result::Result<T, &'static str>;
 const SOURCE_LIMIT: u64 = 512 * 1024;
 const STORE_LIMIT: u64 = 1024 * 1024;
 
-fn read(path: &Path, limit: u64) -> Result<Option<String>> {
+pub(super) fn read(path: &Path, limit: u64) -> Result<Option<String>> {
     let meta = match path.symlink_metadata() {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -126,6 +126,7 @@ fn collect(
     path: &Path,
     files: &mut BTreeMap<String, String>,
     depth: usize,
+    candidate: Option<&str>,
 ) -> Result<()> {
     if depth > 32 || files.len() > 128 {
         return Err("load UI modules: dependency limit exceeded");
@@ -161,7 +162,10 @@ fn collect(
         if files.contains_key(key) {
             return Ok(());
         }
-        let Some(source) = read(&root.join(&name), SOURCE_LIMIT)? else {
+        let Some(source) = (match candidate {
+            Some(source) => Some(source.to_owned()),
+            None => read(&root.join(&name), SOURCE_LIMIT)?,
+        }) else {
             continue;
         };
         // A conservative scan for literal relative import specifiers. Sucrase
@@ -187,7 +191,7 @@ fn collect(
             return Err("load UI modules: package exceeds 2 MiB");
         }
         for dep in imports {
-            collect(root, &dep, files, depth + 1)?;
+            collect(root, &dep, files, depth + 1, None)?;
         }
         return Ok(());
     }
@@ -257,19 +261,31 @@ fn scoped_profile(profile: &Value, region: &str, plugins: &[Value]) -> Value {
 }
 
 pub fn load(path: Option<&Path>, region: &str, default: &str) -> Result<String> {
+    bundle(path, region, default, None, None)
+}
+
+// Preview uses the same dependency resolution without publishing the candidate.
+pub(super) fn bundle(
+    path: Option<&Path>,
+    region: &str,
+    default: &str,
+    candidate: Option<&str>,
+    settings: Option<&Value>,
+) -> Result<String> {
     let root = path.and_then(Path::parent);
-    let profile = match root {
-        Some(root) => object(&root.join("profile.json"), 65536)?,
-        None => json!({}),
+    let profile = match (settings, root) {
+        (Some(value), _) => value.clone(),
+        (_, Some(root)) => profile(root)?,
+        _ => json!({}),
     };
     let mut modules = BTreeMap::new();
     let mut plugins = Vec::new();
     let mut keys = Vec::new();
     let entry = format!("{region}.tsx");
     if let (Some(root), Some(path)) = (root, path)
-        && path.try_exists().unwrap_or(true)
+        && (candidate.is_some() || path.try_exists().unwrap_or(true))
     {
-        collect(root, Path::new(&entry), &mut modules, 0)?;
+        collect(root, Path::new(&entry), &mut modules, 0, candidate)?;
     } else {
         modules.insert(entry.clone(), default.to_owned());
     }
@@ -280,7 +296,7 @@ pub fn load(path: Option<&Path>, region: &str, default: &str) -> Result<String> 
     }
     if let Some(root) = root {
         let packages = packages(root, &profile)?;
-        if region == "Chat" {
+        if super::workspace_root(region) {
             keys = bindings(&profile, &packages)?;
         }
         for (id, package) in packages {
@@ -319,7 +335,7 @@ pub fn load(path: Option<&Path>, region: &str, default: &str) -> Result<String> 
                 }
                 if let Some(entry) = item["entry"].as_str() {
                     let file = module_path(Path::new(""), entry)?;
-                    collect(&package.dir, &file, &mut files, 0)?;
+                    collect(&package.dir, &file, &mut files, 0, None)?;
                 }
                 contributions.push(item);
             }
@@ -481,11 +497,18 @@ pub fn inspect(root: &Path) -> Result<Value> {
     let manifests: Vec<_> = packages.values().map(|p| &p.manifest).collect();
     Ok(json!({
         "sdk":1,
-        "slots":["workspace.inspector","header.actions","welcome.prompts","composer.attachments","composer.above","composer.setup",
+        "bundledPlacements":{
+            "composer.leading":["local.chat#harness","local.chat#separator","local.chat#folder"],
+            "composer.setup":["local.worktree#setup"],
+            "composer.trailing":["local.chat#stop","local.chat#send"],
+            "header.actions":["local.chat#archive"],
+            "customize.prompts":["local.chat#customize.harness","local.chat#customize.group"]
+        },
+        "slots":["workspace.inspector","customize.actions","customize.tools","customize.prompts","header.actions","welcome.prompts","composer.attachments","composer.above","composer.setup",
                  "composer.leading","composer.trailing","composer.below","sidebar.actions","sidebar.footer",
                  "sidebar.session.leading","sidebar.session.trailing","sidebar.pinned","sidebar.workspace.actions","sidebar.filter","conversation.before","conversation.after",
                  "notices.before","notices.after","conversation.filter","conversation.highlights"],
-        "parts":["sidebar.NewChat","sidebar.WorkspacePicker","sidebar.SearchField","sidebar.ArchiveFilter",
+        "parts":["customize.Welcome","customize.Editor","sidebar.NewChat","sidebar.WorkspacePicker","sidebar.SearchField","sidebar.ArchiveFilter",
                  "sidebar.SessionList","sidebar.Heading","sidebar.Footer","sidebar.GroupHeader","sidebar.HostRow",
                  "sidebar.WorkspaceRow","sidebar.BrowseButton","sidebar.SessionTitle","sidebar.groupBy",
                  "sidebar.sortBy","sidebar.parentOf","sidebar.SessionRow","sidebar.Leading","sidebar.Trailing","header.Title","welcome.Greeting",

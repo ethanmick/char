@@ -85,20 +85,29 @@ pub fn default_base(dir: &Path) -> Option<String> {
     Some(target)
 }
 
-pub fn branches(dir: &Path) -> Option<Vec<(String, String)>> {
+#[derive(Default)]
+pub struct Branches {
+    pub current: Option<String>,
+    pub choices: Vec<(String, String)>,
+}
+
+pub fn branches(dir: &Path) -> Option<Branches> {
     let refs = git(
         dir,
         "worktree.branches",
         BASE,
         &[
             "for-each-ref",
-            "--format=%(refname)%09%(symref)",
+            "--format=%(refname)%09%(symref)%09%(HEAD)",
             "refs/heads",
             "refs/remotes",
         ],
     )
     .ok()?;
-    let mut result = vec![(CURRENT.into(), CURRENT.into())];
+    let mut result = Branches {
+        choices: vec![(CURRENT.into(), CURRENT.into())],
+        current: None,
+    };
     for line in refs.lines() {
         let mut parts = line.split('\t');
         let name = parts.next()?;
@@ -108,7 +117,10 @@ pub fn branches(dir: &Path) -> Option<Vec<(String, String)>> {
         let short = name
             .strip_prefix("refs/heads/")
             .or_else(|| name.strip_prefix("refs/remotes/"))?;
-        result.push((name.to_owned(), short.to_owned()));
+        if parts.next()? == "*" && name.starts_with("refs/heads/") {
+            result.current = Some(short.to_owned());
+        }
+        result.choices.push((name.to_owned(), short.to_owned()));
     }
     Some(result)
 }
