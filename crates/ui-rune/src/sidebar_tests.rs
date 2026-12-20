@@ -559,3 +559,52 @@ fn back_from_busy_notice_restores_the_latest_remote_listing_or_error() {
         });
     }
 }
+
+#[test]
+fn failed_directory_click_shows_the_error_and_retries_the_requested_path() {
+    for (row, target) in [("up", "/home"), ("dir-0", "/home/user/src")] {
+        let (mut w, driver) = picker_window();
+        let runtime = w.chat.selected.unwrap().runtime;
+        // Simulate a route shutting down before its offline notice arrives.
+        drop(driver);
+        w.picker = Some(picker::Picker::Browse {
+            runtime,
+            path: Box::new(TextEdit::new("/home/user")),
+            error: None,
+            details: false,
+        });
+        w.chat.browsing = Some((
+            runtime,
+            char_api::client::Folders {
+                path: "/home/user".into(),
+                children: vec!["src".into()],
+            },
+        ));
+        let mut rt = Runtime::new(w, view::render, (580., 440.), Env::new(true, 1.));
+        rt.frame(0.);
+        rt.click(row);
+        rt.frame(0.4);
+        rt.update(|w, _| {
+            let Some(picker::Picker::Browse { path, error, .. }) = &w.picker else {
+                panic!("lost browser");
+            };
+            assert!(w.chat.global.is_none());
+            assert_eq!(error.as_ref().unwrap().site, "client.queue");
+            assert_eq!(path.text.as_str(), target);
+        });
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("choose"))
+        );
+        rt.click("details-folder");
+        rt.frame(0.4);
+        rt.click("go");
+        rt.frame(0.4);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("details-folder"))
+        );
+    }
+}

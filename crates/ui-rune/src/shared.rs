@@ -500,7 +500,12 @@ pub fn folder_list<W: Conversation>(chat: &Chat, t: &Theme) -> El {
                 .max_h(88.)
                 .scroll(ScrollSpec::default()),
         )
-        .child(directory_entries::<W>(runtime, folders, t))
+        .child(directory_entries::<W>(
+            runtime,
+            folders,
+            t,
+            |w, id, path| w.chat().browse(id, Some(path)),
+        ))
         .child(choose)
 }
 
@@ -508,6 +513,7 @@ pub(crate) fn directory_entries<W: Conversation>(
     runtime: &char_api::client::RuntimeId,
     folders: &char_api::client::Folders,
     t: &Theme,
+    visit: fn(&mut W, char_api::client::RuntimeId, std::path::PathBuf),
 ) -> El {
     let id = *runtime;
     let path = &folders.path;
@@ -540,14 +546,14 @@ pub(crate) fn directory_entries<W: Conversation>(
         let parent = parent.to_path_buf();
         list = list.child(
             entry("up".into(), "Parent folder", &g::CHEVRON_UP)
-                .on_press(move |w: &mut W| w.chat().browse(id, Some(parent.clone()))),
+                .on_press(move |w: &mut W| visit(w, id, parent.clone())),
         );
     }
     for (i, name) in folders.children.iter().enumerate() {
         let child = path.join(name);
         list = list.child(
             entry(format!("dir-{i}"), name, &g::FOLDER)
-                .on_press(move |w: &mut W| w.chat().browse(id, Some(child.clone()))),
+                .on_press(move |w: &mut W| visit(w, id, child.clone())),
         );
     }
     list

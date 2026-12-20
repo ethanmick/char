@@ -6,6 +6,7 @@ use char_api::client::RuntimeId;
 use char_chat::Host;
 use rune::{Align, Color, El, ScrollSpec, Side, TextStyle, col, el, icon, row, text_input};
 use rune_kit_core::glyphs as g;
+use std::path::PathBuf;
 
 pub(super) enum Picker {
     Runtimes,
@@ -95,6 +96,31 @@ impl Window {
         }
     }
 
+    fn request_listing(&mut self, runtime: RuntimeId, requested: Option<PathBuf>) {
+        let Some(Picker::Browse {
+            runtime: active,
+            path,
+            ..
+        }) = &mut self.picker
+        else {
+            return;
+        };
+        if *active != runtime {
+            return;
+        }
+        // Keep the attempted destination available for retry even when the
+        // request fails before the runtime can send a Browsed event.
+        if let Some(target) = &requested
+            && target.to_str() != Some(path.text.as_str())
+        {
+            **path = TextEdit::new(target.display().to_string());
+        }
+        self.chat.browse(runtime, requested);
+        if !self.chat.loading_folders() {
+            self.browse_complete(true);
+        }
+    }
+
     fn go(&mut self, tx: &mut Tx) {
         if let Some(Picker::Browse {
             runtime,
@@ -103,7 +129,7 @@ impl Window {
             details,
         }) = &mut self.picker
         {
-            let requested = std::path::PathBuf::from(path.text.as_str());
+            let requested = PathBuf::from(path.text.as_str());
             if !requested.is_absolute() {
                 *details = false;
                 *error = Some(Failure::new(
@@ -114,10 +140,8 @@ impl Window {
                 tx.focus("remote-path", false);
                 return;
             }
-            self.chat.browse(*runtime, Some(requested));
-            if !self.chat.loading_folders() {
-                self.browse_complete(true);
-            }
+            let runtime = *runtime;
+            self.request_listing(runtime, Some(requested));
         }
     }
 }
@@ -331,10 +355,7 @@ impl Picker {
                             error: None,
                             details: false,
                         });
-                        w.chat.browse(id, None);
-                        if !w.chat.loading_folders() {
-                            w.browse_complete(true);
-                        }
+                        w.request_listing(id, None);
                     }
                 }),
         )
@@ -432,7 +453,12 @@ impl Picker {
         {
             let selected = folders.path.clone();
             return panel
-                .child(directory_entries::<Window>(runtime, folders, t))
+                .child(directory_entries::<Window>(
+                    runtime,
+                    folders,
+                    t,
+                    |w, id, path| w.request_listing(id, Some(path)),
+                ))
                 .child(
                     t.button("choose", "Use this folder")
                         .w_full()
