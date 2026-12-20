@@ -69,6 +69,9 @@ pub struct WorktreePicker {
     pub plugin: String,
     pub local: String,
     pub current: String,
+    /// Checked-out local branch when the picker was loaded, independent of the chosen base.
+    #[serde(default)]
+    pub current_branch: Option<String>,
     pub branches: Vec<(String, String)>,
 }
 

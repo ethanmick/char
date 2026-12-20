@@ -25,6 +25,8 @@ Run `make help` in the repository root to list commands.
 | `make dev` | Launch desktop on a fresh copy of your current database |
 | `make dev-cli`, `make dev-ember` | Launch the CLI or Ember on a fresh copy |
 | `make dev-db` | Print a fresh database path before migrations |
+| `make ui-docs` | List the bundled guides and design records |
+| `make ui-agent` | Print customization instructions for another agent |
 | `make ui-inspect` | List available UI overrides, slots, commands and plugins |
 | `make ui-init VIEW=Header` | Export one desktop view for live editing |
 | `make cli` | Build and launch the terminal app |
@@ -96,24 +98,42 @@ available for new activity captured by a compatible runtime and harness.
 
 ### Customize the desktop workspace
 
-Start with `make ui-inspect`. It prints the installed SDK version, available
+On macOS, choose **Char → Customize…** in the desktop app. Describe a change
+or pick an example to fill the draft. The floating window stays above your
+work and keeps its own conversations in `$CHAR_HOME/customize`. Close it
+with ⌘W and reopen it from the menu. ⌘N starts another customization chat.
+It uses the default local harness, falling back to the first installed one.
+Codex runs with its usual local permissions in the active UI folder. The
+[customization instructions](docs/customize.md) guide the agent. They do
+not sandbox its access to files.
+
+For direct editing, start with `make ui-inspect`. It prints the installed SDK version, available
 views and commands, local plugin manifests, profile settings and selected
 shell without connecting to a runtime. The [composition guide](docs/ui-composition.md)
 shows how to configure a feature, add a contribution to a slot or replace a
 part while inheriting updates to its neighbors.
 
-To take ownership of a whole region, choose `Chat`, `Sidebar`, `Header`,
+To take ownership of a whole region, choose `Chat`, `Customize`, `Sidebar`, `Header`,
 `Welcome`, `Conversation`, `Notices` or `Composer`. Use the same `CHAR_HOME`
 as the app. These commands work from a checkout or with a packaged desktop
 executable, such as `target/Char.app/Contents/MacOS/Char`.
 
 | Checkout | Desktop executable arguments | Effect |
 | --- | --- | --- |
+| `make ui-docs` | `ui docs [path]` | List or read the guides and design records shipped in this build. |
+| `make ui-agent` | `ui agent` | Print customization instructions for another agent. |
 | `make ui-inspect` | `ui inspect` | Print a JSON inventory. |
 | `make ui-show VIEW=Header` | `ui show Header` | Read the shipped TSX without installing an override. |
 | `make ui-init VIEW=Header` | `ui init Header` | Create `ui/Header.tsx` and missing editor declarations. Save edits to reload. |
 | `make ui-restore VIEW=Header` | `ui restore Header` | Archive only the header override as a timestamped backup. |
 | `make ui-types` | `ui types` | Print current declarations for comparing with an older local copy. |
+
+To preview a single change, pipe the proposed file to `ui preview profile`
+or `ui preview Header` (or another region). This runs installed view code
+with synthetic data and returns before/after text and an ID. Only use trusted
+plugins. Run `ui apply ID` to install it or `ui undo ID` to reverse it.
+Both check for intervening edits. Proposals and originals stay in
+`ui/.changes` until removed. Removing them also removes the undo history.
 
 For a read-only comparison, try [Compare.tsx](packages/ui/Compare.tsx) as
 `ui/Chat.tsx` in a disposable profile with two chats. The menus choose

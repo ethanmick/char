@@ -174,7 +174,9 @@ pub fn render(w: &Window, cx: &mut Cx<Window>) -> El {
     let (width, height) = cx.window_size();
     if !w.chat.connected() {
         let busy = w.can_separate();
-        let title = if busy {
+        let title = if w.customizing {
+            "Couldn’t open Customize"
+        } else if busy {
             "Char is already running"
         } else {
             "Couldn’t open Char"
@@ -228,7 +230,7 @@ pub fn render(w: &Window, cx: &mut Cx<Window>) -> El {
     w.narrow.set(narrow);
     w.dimensions.set((width.to_bits(), height.to_bits()));
     let rail = rail(width);
-    let side = match w.regions.get("Chat") {
+    let side = match w.regions.get(w.root()) {
         Some(v) if v.generation > 0 => v.sidebar_on_right(),
         _ => Some(false),
     };
@@ -239,8 +241,8 @@ pub fn render(w: &Window, cx: &mut Cx<Window>) -> El {
     w.project(width, height, content, sidebar_visible);
     w.visible.borrow_mut().clear();
     let mut root = col().w_full().h_full().fill(t.paper);
-    if w.regions.get("Chat").is_some_and(|v| v.generation > 0) {
-        root = renderer::mount(w, t, "Chat", content, root);
+    if w.regions.get(w.root()).is_some_and(|v| v.generation > 0) {
+        root = renderer::mount(w, t, w.root(), content, root);
     } else {
         let mut main = col()
             .grow(1.)

@@ -47,6 +47,7 @@ declare module "@char/ui" {
     worktree: null | {
       base: string;
       current: string;
+      currentBranch: string | null;
       local: string;
       value: string;
       branches: [string, string][];

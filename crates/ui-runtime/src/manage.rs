@@ -1,5 +1,7 @@
 //! Installed-host development commands. Inspection reads metadata only and
 //! never starts the runtime or evaluates plugin code.
+#[path = "changes.rs"]
+mod changes;
 use super::{Command, NOTICES, REGIONS, TYPES, registry};
 use serde_json::{Value, json};
 use std::{
@@ -8,6 +10,46 @@ use std::{
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
+
+// Ship a curated, read-only reference with the executable. Never resolve a
+// caller-supplied path on disk.
+macro_rules! documents {
+    ($($name:literal),+ $(,)?) => {
+        &[$(($name, include_str!(concat!("../../../", $name)))),+]
+    }
+}
+const DOCS: &[(&str, &str)] = documents!(
+    "README.md",
+    "docs/adr/0001-extensible-workspaces/README.md",
+    "docs/adr/0001-extensible-workspaces/examples/README.md",
+    "docs/adr/0001-extensible-workspaces/examples/composition.md",
+    "docs/adr/0001-extensible-workspaces/examples/dictation.md",
+    "docs/adr/0001-extensible-workspaces/examples/native.md",
+    "docs/adr/0001-extensible-workspaces/examples/profile.md",
+    "docs/adr/0001-extensible-workspaces/examples/react.md",
+    "docs/adr/0001-extensible-workspaces/examples/sessions.md",
+    "docs/adr/0001-extensible-workspaces/examples/surface.md",
+    "docs/adr/0002-char-runtime/README.md",
+    "docs/adr/0003-session-hosts/README.md",
+    "docs/adr/0003-session-hosts/design.md",
+    "docs/conversation-plugins.md",
+    "docs/customize.md",
+    "docs/iphone-plugins.md",
+    "docs/session-hooks.md",
+    "docs/ui-composition.md",
+);
+pub fn agent(root: &Path) -> io::Result<String> {
+    let exe = std::env::current_exe()?;
+    let home = std::path::absolute(root)?
+        .parent()
+        .ok_or_else(|| io::Error::other("missing UI profile"))?
+        .to_owned();
+    Ok(format!(
+        "{}\nExecutable: {exe:?}\nSet CHAR_HOME to {home:?} for every command. Safe mode: {}.",
+        include_str!("../../../docs/customize.md"),
+        std::env::var_os("CHAR_SAFE").is_some()
+    ))
+}
 
 impl Command {
     pub const ALL: &'static [(&'static str, Command)] = &[
@@ -140,6 +182,22 @@ pub fn sidebar(dir: Option<&Path>, action: Option<&str>) -> io::Result<()> {
 pub fn run(dir: Option<&Path>, args: &[String], shells: &[&str], active: &str) -> io::Result<()> {
     let root = dir.ok_or_else(|| io::Error::other("Set CHAR_HOME to your Char profile."))?;
     match args {
+        [action, name] if action == "preview" => changes::preview(root, name)?,
+        [action, id] if action == "apply" || action == "undo" => {
+            changes::install(root, id, action == "undo")?
+        }
+        [action] if action == "agent" => println!("{}", agent(root)?),
+        [action] if action == "docs" => {
+            for (name, _) in DOCS {
+                println!("{name}");
+            }
+        }
+        [action, name] if action == "docs" => {
+            let (_, source) = DOCS.iter().find(|(path, _)| path == name).ok_or_else(|| {
+                io::Error::other("Unknown document. Run ui docs to list installed documents.")
+            })?;
+            print!("{source}");
+        }
         [action, view] if action == "init" => println!("{}", init(root, view)?.display()),
         [action, view] if action == "restore" => {
             if let Some(backup) = restore(root, view)? {
@@ -156,7 +214,7 @@ pub fn run(dir: Option<&Path>, args: &[String], shells: &[&str], active: &str) -
         [action] if action == "notices" => println!("{NOTICES}"),
         _ => {
             return Err(io::Error::other(
-                "Use ui inspect, init <view>, show <view>, restore <view>, types or notices.",
+                "Use ui agent, docs [path], inspect, preview <view|profile>, apply <id>, undo <id>, init <view>, show <view>, restore <view>, types or notices.",
             ));
         }
     }

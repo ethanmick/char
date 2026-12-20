@@ -3,7 +3,7 @@
 mod desktop;
 pub mod shared;
 #[cfg(not(target_os = "ios"))]
-pub use desktop::{Profile, Window, run, workspace};
+pub use desktop::{Profile, Window, run, with_customize, workspace};
 #[cfg(not(target_os = "ios"))]
 pub mod shell;
 
