@@ -748,7 +748,7 @@ fn help() -> String {
     HELP.into()
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 struct Options {
     host: Option<String>,
     workspace: Option<String>,
@@ -815,6 +815,24 @@ char workspaces [--host NAME]
     }
     let words: Vec<_> = positional.iter().map(String::as_str).collect();
     match words.as_slice() {
+        // The installed desktop reads CHAR_HOME and owns its UI SDK and views.
+        // Parse CLI flags first so a profile override never becomes a view argument.
+        #[cfg(target_os = "macos")]
+        ["ui", ..] | ["sidebar", _]
+            if opts == Options::default() && !home.as_os_str().is_empty() =>
+        {
+            use std::os::unix::process::CommandExt;
+            let desktop = "/Applications/Char.app/Contents/MacOS/char";
+            let error = std::process::Command::new(desktop)
+                .env("CHAR_HOME", &home)
+                .args(&words)
+                .exec();
+            return Err(Failure::new(
+                "cli.desktop.exec",
+                "Couldn’t run the desktop command. Install Char.app in Applications and try again.",
+                format!("Execute {desktop}: {error}"),
+            ));
+        }
         ["serve"] if opts.host.is_none() && !opts.attach => char_host::serve(&home, opts.share)?,
         ["bind"] if opts.host.is_none() && !opts.attach && !opts.share => {
             let id = opts.session.ok_or_else(usage)?;

@@ -25,7 +25,8 @@ function view(src, plugins = [], profile = {}) {
 }
 const standard = view(source);
 assert.equal(standard.presentation.rows["2"], null);
-assert.equal(standard.presentation.rows["3"].body[1].type, "ToolOutput");
+assert.deepEqual(standard.presentation.rows["3"], {body: [{type: "ToolRow"}]});
+assert.deepEqual(standard.presentation.rows["4"], {body: [{type: "ToolRow"}]});
 assert.equal(standard.presentation.rows["5"].body[0].format, "markdown");
 assert.equal(standard.presentation.rows["5"].body[1].type, "CopyMessage");
 assert.equal(standard.session, undefined);

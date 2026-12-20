@@ -61,3 +61,40 @@ fn config_errors_are_separate_and_omit_private_values() {
     std::fs::write(&file, r#"{"tick_ms":1}"#).unwrap();
     assert!(run(&dir, "/list", true).contains("#1  Codex"));
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires Char.app installed in /Applications"]
+fn desktop_commands_respect_home_before_and_after_the_command() {
+    let default = TempDir::new().unwrap();
+    let selected = TempDir::new().unwrap();
+    let cli = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_char"));
+        cmd.env("CHAR_HOME", default.path());
+        cmd
+    };
+    let result = cli()
+        .args(["sidebar", "init", "--home"])
+        .arg(selected.path())
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let file = selected.path().join("ui/Sidebar.tsx");
+    assert!(file.is_file());
+    assert!(!default.path().join("ui").exists());
+
+    let result = cli()
+        .arg("--home")
+        .arg(selected.path())
+        .args(["--details", "ui", "restore", "Sidebar"])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert!(!file.exists());
+    assert!(!default.path().join("ui").exists());
+
+    for args in [["sidebar", "init", "--home"], ["sidebar", "init", "extra"]] {
+        assert!(!cli().args(args).output().unwrap().status.success());
+        assert!(!default.path().join("ui").exists());
+    }
+}

@@ -303,3 +303,16 @@ fn customize_falls_back_only_to_an_installed_harness_in_a_dev_copy() {
     assert!(local.listener.is_none());
     assert!(!dir.path().join("char.sqlite3").exists());
 }
+
+#[test]
+fn sidebar_rejects_trailing_arguments_before_writing() {
+    let home = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_char-desktop"))
+        .env("CHAR_HOME", home.path())
+        .args(["sidebar", "init", "--home"])
+        .arg(home.path().join("other"))
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(!home.path().join("ui").exists());
+}

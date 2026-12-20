@@ -44,7 +44,10 @@ pub enum Write<'a> {
         create: Option<&'a Session>,
     },
     Record(Kind, &'a str),
-    Tool(&'a char_api::ToolActivity),
+    Tool {
+        row: &'a char_api::ToolActivity,
+        full: Option<&'a char_api::ToolActivity>,
+    },
     Delta(&'a str),
     Checkpoint(&'a Archive),
     Failed {
@@ -471,10 +474,19 @@ impl<S: Storage> Runtime<S> {
                     (rev, Change::Failed(error))
                 }
                 Output::Activity(tool) => {
-                    let rev = self
-                        .store
-                        .write(id, Activity::Running, Write::Tool(&tool))?;
-                    (rev, Change::Tool(tool))
+                    let (row, full) = match tool.preview() {
+                        Some(preview) => (Box::new(preview), Some(tool)),
+                        None => (tool, None),
+                    };
+                    let rev = self.store.write(
+                        id,
+                        Activity::Running,
+                        Write::Tool {
+                            row: &row,
+                            full: full.as_deref(),
+                        },
+                    )?;
+                    (rev, Change::Tool(row))
                 }
                 Output::Tool(text) => {
                     let rev = self.store.write(

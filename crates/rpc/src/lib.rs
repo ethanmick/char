@@ -203,6 +203,7 @@ pub fn serve(socket: UnixStream, make: impl FnOnce() -> Result<Client>) -> Resul
         let operation = match &request {
             Request::Open(_) => "Open",
             Request::History(..) => "History",
+            Request::ToolChunk(..) => "ToolChunk",
             Request::Catalog => "Catalog",
             Request::WatchViews { .. } => "WatchViews",
             Request::Browse(..) => "Browse",

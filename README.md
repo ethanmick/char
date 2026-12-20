@@ -50,6 +50,7 @@ and installs the locked SDK dependencies. The installed app includes QuickJS, Re
 and the TSX transformer. It runs without Node or a browser.
 
 - Type immediately. Return sends, Shift+Return adds a line, and a follow-up during a reply steers it. Use Stop or Esc to interrupt.
+- Select a tool row to inspect its input and output. Each call opens independently. Long results scroll inside the row.
 - ⌘N starts a chat in the current folder. ⌘O or the folder control starts a chat in a different folder. Set `CHAR_WORKSPACE` to choose the launch folder explicitly.
 - ⌘B toggles the sidebar and ⌘F searches chat titles. Switching chats keeps other work running.
 - Desktop, Ember and the CLI automatically use the same local runtime. If an older Char has the profile locked, let its work finish, quit it once and retry.
@@ -89,11 +90,12 @@ choose **Retry** on the startup screen. The runtime must support one-session wor
 
 ### Upgrading conversation history
 
-The runtime upgrades its profile to [schema 5](crates/storage-sqlite/migrations/005.sql)
+The runtime upgrades its profile to [schema 6](crates/storage-sqlite/migrations/006.sql)
 on startup. Existing messages remain readable. Older runtime binaries cannot
 open an upgraded database. Use `make dev` to try the new workspace against an
-isolated copy before upgrading your everyday profile. Full tool metadata is
-available for new activity captured by a compatible runtime and harness.
+isolated copy before upgrading your everyday profile. For new calls, Char stores large tool inputs
+and outputs separately and loads them when you expand the row. Earlier calls
+can show only what the previous runtime saved.
 
 ### Customize the desktop workspace
 
@@ -115,7 +117,22 @@ part while inheriting updates to its neighbors.
 To take ownership of a whole region, choose `Chat`, `Customize`, `Sidebar`, `Header`,
 `Welcome`, `Conversation`, `Notices` or `Composer`. Use the same `CHAR_HOME`
 as the app. These commands work from a checkout or with a packaged desktop
-executable, such as `target/Char.app/Contents/MacOS/Char`.
+executable, such as `target/Char.app/Contents/MacOS/char`.
+
+On macOS, the terminal client forwards `char ui` and `char sidebar` to
+`/Applications/Char.app/Contents/MacOS/char`. Plain `char` starts the terminal
+client. The terminal client accepts `--home DIR` before or after the command
+to select a different profile. The desktop executable uses `CHAR_HOME` directly.
+
+If you only have Char.app, add its executable directory to your shell
+path to run the desktop commands directly. In that setup, plain `char` opens
+the desktop app.
+
+```sh
+export PATH="$PATH:/Applications/Char.app/Contents/MacOS"
+char ui inspect
+char ui show Sidebar
+```
 
 | Checkout | Desktop executable arguments | Effect |
 | --- | --- | --- |
@@ -201,7 +218,7 @@ to check scaling. See [UI composition and performance](docs/ui-composition.md)
 for measurements, limits and desktop extension points.
 
 Both starters refuse to overwrite edits. Use the same `CHAR_HOME` as the app.
-With a packaged Mac app, run `target/Char.app/Contents/MacOS/Char sidebar init`,
+With a packaged Mac app, run `target/Char.app/Contents/MacOS/char sidebar init`,
 `sidebar grouped` or `sidebar restore` directly. Use `sidebar notices` for the SDK licenses.
 
 Char watches the profile sidebar entry and its local imports. It validates
@@ -333,7 +350,7 @@ and certificates in Xcode. Signing credentials stay on the Mac.
    Char and start sharing as above. The phone needs a network route to it.
 2. Choose **Pair a runtime** on the phone and copy its command. Run it on
    the computer as the sharing user. If only Char.app is installed, substitute
-   `/Applications/Char.app/Contents/MacOS/Char` for `char`. Use a stable
+   `/Applications/Char.app/Contents/MacOS/char` for `char`. Use a stable
    executable location as the device key refers to that path.
 3. Append `--host mini.local` or another reachable name if needed. The defaults
    use the Mac’s local hostname or the server hostname and port 22.
@@ -363,7 +380,7 @@ Use your SSH alias or tailnet hostname. Run these examples on each controlling
 machine, substituting its reachable destinations and remote executable paths.
 
 ```sh
-char hosts add Mini admin@mini --bin /Applications/Char.app/Contents/MacOS/Char
+char hosts add Mini admin@mini --bin /Applications/Char.app/Contents/MacOS/char
 char hosts add Linux ops@server --bin /usr/local/bin/char
 char hosts
 char workspaces --host Mini

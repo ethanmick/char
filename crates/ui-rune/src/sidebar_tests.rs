@@ -284,3 +284,61 @@ fn escape_leaves_details_in_other_panes_open() {
         assert!(w.details);
     });
 }
+
+#[test]
+fn reopening_a_bound_pane_resets_disclosures_when_previews_replace_details() {
+    use char_api::client::{Page, SessionRef, Snapshot, Uuid};
+    use char_client::directory::{Connector, Host};
+    struct Offline;
+    impl Connector for Offline {
+        fn connect(&self, _: &Host) -> char_api::Result<char_client::Client> {
+            unreachable!("the test supplies events directly")
+        }
+    }
+    let runtime = Uuid::new_v4();
+    let session = session_data("Bound pane");
+    let id = SessionRef {
+        runtime,
+        session: session.id,
+    };
+    let mut pane = Window {
+        pane_id: "bound".into(),
+        ..Default::default()
+    };
+    let _driver = pane.chat.add_host(
+        Host {
+            runtime,
+            name: "Test".into(),
+            connector: "test".into(),
+            destination: String::new(),
+            executable: String::new(),
+            profile: None,
+        },
+        std::sync::Arc::new(Offline),
+    );
+    pane.chat.selected = Some(id);
+    pane.expanded.insert(format!("{id}/tool-1-read"));
+    pane.apply_chat_event(Event::Connected(Catalog {
+        runtime,
+        views: vec![],
+        default_harness: session.harness.clone(),
+        harnesses: Default::default(),
+        workspaces: vec![],
+        sessions: vec![session.clone()],
+    }));
+    pane.apply_chat_event(Event::Open(
+        id,
+        Snapshot {
+            session,
+            draft: "reconnected".into(),
+            page: Page {
+                items: vec![],
+                older: false,
+            },
+            worktree: None,
+        },
+    ));
+    assert_eq!(pane.chat.draft, "reconnected");
+    assert!(pane.expanded.is_empty());
+    assert_eq!(pane.disclosure_revision, 1);
+}
