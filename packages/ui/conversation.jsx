@@ -77,6 +77,8 @@ export function conversationComponents(ui) {
     assistant: "AssistantMessage",
     tool: "ToolCall",
   };
+  const noGroup = () => null;
+  const defaultRollup = (item) => !item.superseded;
   function build(items, options, session) {
     const parts = {};
     for (const [name, fallback] of Object.entries(defaults)) {
@@ -92,8 +94,8 @@ export function conversationComponents(ui) {
     const Actions = parts.MessageActions;
     const filters = ui.contributions("conversation.filter");
     const markers = ui.contributions("conversation.highlights");
-    const groupBy = options.groupBy ?? ui.resolveTemplate("conversation.groupBy", () => null);
-    const rollup = options.rollup ?? ui.resolveTemplate("conversation.rollup", (item) => !item.superseded);
+    const groupBy = options.groupBy ?? ui.resolveTemplate("conversation.groupBy", noGroup);
+    const rollup = options.rollup ?? ui.resolveTemplate("conversation.rollup", defaultRollup);
     const rows = {};
     let previous;
     const groups = [];
@@ -137,6 +139,9 @@ export function conversationComponents(ui) {
     return {
       rows,
       session,
+      // Only the built-in policy can be applied synchronously to new tool events.
+      nativeTools: parts.ToolCall === ToolCall && groupBy === noGroup &&
+        rollup === defaultRollup && !options.filter && filters.length === 0,
       gap: options.gap,
       history: template(<parts.HistoryLoader />),
       working: template(<parts.WorkingIndicator />),
