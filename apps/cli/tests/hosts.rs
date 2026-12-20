@@ -615,3 +615,31 @@ fn first_launch_race_shares_one_private_owner_and_approval_survives_all_clients(
     assert_eq!(c.open(id.session)?.session.activity, Activity::Idle);
     Ok(())
 }
+
+#[test]
+fn concurrent_launch_waits_for_slow_owner_publication() -> Result<()> {
+    let home = tempdir().unwrap();
+    let owner = start(home.path())?;
+    // Hold the real profile lock during the gap between recovery and bind.
+    let mut contender = Process::new(env!("CARGO_BIN_EXE_char"))
+        .arg("--home")
+        .arg(home.path())
+        .arg("workspaces")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    thread::sleep(Duration::from_millis(1800));
+    assert!(
+        contender.try_wait().unwrap().is_none(),
+        "contender gave up before publication"
+    );
+    let _listener = owner.share(home.path())?;
+    let out = contender.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stdout)
+            .contains(home.path().file_name().unwrap().to_str().unwrap())
+    );
+    Ok(())
+}

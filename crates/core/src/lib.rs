@@ -37,7 +37,12 @@ pub struct Archive {
 pub enum Write<'a> {
     Draft(&'a str),
     Setup(&'a Setup, Option<(&'a str, &'a str)>),
-    Begin(&'a Input, &'a Setup, Option<&'a Receipt>),
+    Begin {
+        input: &'a Input,
+        setup: &'a Setup,
+        receipt: Option<&'a Receipt>,
+        create: Option<&'a Session>,
+    },
     Record(Kind, &'a str),
     Delta(&'a str),
     Checkpoint(&'a Archive),
@@ -59,6 +64,8 @@ pub trait Storage {
     ) -> Result<Session> {
         self.create_once(harness, title, folder, None)
     }
+    /// Plan an uncommitted session under the runtime's single-writer guarantee.
+    fn plan(&self, harness: &str, title: &str, folder: &std::path::Path) -> Result<Session>;
     fn create_once(
         &mut self,
         harness: &str,
@@ -267,7 +274,6 @@ impl<S: Storage> Runtime<S> {
         let guard = self.session(id)?.guard;
         match &command {
             Command::Configure { .. }
-            | Command::ConfigureOnce { .. }
             | Command::Archive
             | Command::Restore
             | Command::Submit(_)
@@ -323,11 +329,7 @@ impl<S: Storage> Runtime<S> {
         let state = session.activity;
         let (revision, change) = match command {
             Command::Configure { plugin, value } => (
-                self.configure(&mut session, plugin, value, true)?,
-                Change::SetupChanged,
-            ),
-            Command::ConfigureOnce { plugin, value } => (
-                self.configure(&mut session, plugin, value, false)?,
+                self.configure(&mut session, plugin, value)?,
                 Change::SetupChanged,
             ),
             Command::Archive | Command::Restore => {
@@ -366,7 +368,7 @@ impl<S: Storage> Runtime<S> {
                 if archive.is_some() && !harness.capabilities().resume {
                     return Err(invalid("resume unsupported"));
                 }
-                let revision = self.begin(session, &input, archive, receipt)?;
+                let revision = self.begin(session, &input, archive, receipt, false)?;
                 (revision, Change::Added(kind, input.text().to_owned()))
             }
             control => {

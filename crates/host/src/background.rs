@@ -11,6 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 const ENTRY: &str = "--char-runtime";
 
 fn launch_error(reason: impl ToString) -> Failure {
@@ -45,8 +46,7 @@ fn start(home: &Path, remote: bool) -> Result<()> {
         let _ = child.wait();
     });
     // A timeout may mean slow recovery. Never kill an owner or replay work.
-    rx.recv_timeout(Duration::from_secs(15))
-        .map_err(launch_error)?
+    rx.recv_timeout(STARTUP_TIMEOUT).map_err(launch_error)?
 }
 
 pub fn runtime_entry() -> bool {
@@ -84,7 +84,7 @@ pub(crate) fn connect(home: &Path, remote: bool) -> Result<char_client::Client> 
     // Retry discovery without ever opening a second runtime in this client.
     match start(home, remote) {
         Err(e) if e.site == "profile.lock" => {
-            let deadline = Instant::now() + Duration::from_millis(1200);
+            let deadline = Instant::now() + STARTUP_TIMEOUT;
             loop {
                 match attach(home) {
                     Err(e) if e.site == "server.socket" && Instant::now() < deadline => {

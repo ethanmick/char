@@ -155,6 +155,21 @@ impl Client {
             _ => Err(unexpected()),
         }
     }
+    pub fn start_worktree(
+        &self,
+        workspace: WorkspaceRef,
+        text: String,
+        operation: OperationId,
+    ) -> Result<SessionRef> {
+        match self.endpoint.call(Request::StartWorktree {
+            operation,
+            workspace,
+            text,
+        })? {
+            Reply::Created(id) if id.runtime == self.runtime => Ok(id),
+            _ => Err(unexpected()),
+        }
+    }
     pub fn command(
         &self,
         target: SessionRef,

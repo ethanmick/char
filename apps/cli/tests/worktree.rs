@@ -312,3 +312,58 @@ fn shared_host_rejects_stale_workspace_choices_and_replays_one_receipt() -> Resu
     assert_eq!(fs::read_dir(d.path().join("worktrees")).unwrap().count(), 1);
     Ok(())
 }
+
+#[test]
+fn worktree_start_rolls_back_a_failed_first_message_and_replays_one_receipt() -> Result<()> {
+    use char_api::client::Uuid;
+    let (home, folder) = project();
+    let mut runtime = open(&home);
+    let db = rusqlite::Connection::open(home.path().join("char.sqlite3")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_message BEFORE INSERT ON items
+        BEGIN SELECT RAISE(ABORT,'test first message rollback'); END;",
+    )
+    .unwrap();
+    let op = Uuid::new_v4();
+    let start = |rt: &mut Runtime<Sqlite>, text: &str| {
+        rt.start_once(
+            op,
+            ID,
+            &folder,
+            (worktree::ID, worktree::CURRENT),
+            text.into(),
+        )
+    };
+    assert_eq!(
+        start(&mut runtime, "one").unwrap_err().site,
+        "sqlite.commit"
+    );
+    assert!(runtime.sessions()?.is_empty());
+    assert!(!runtime.has_active_runs());
+    assert_eq!(
+        git(&folder, &["worktree", "list", "--porcelain"])
+            .matches("worktree ")
+            .count(),
+        1
+    );
+    db.execute_batch("DROP TRIGGER reject_message").unwrap();
+    let session = start(&mut runtime, "one")?;
+    finish(&mut runtime);
+    drop(runtime);
+    let mut runtime = open(&home);
+    assert_eq!(start(&mut runtime, "one")?, session);
+    assert_eq!(
+        start(&mut runtime, "another").unwrap_err().site,
+        "operation.conflict"
+    );
+    assert_eq!(runtime.sessions()?.len(), 1);
+    assert!(!runtime.has_active_runs());
+    assert_eq!(runtime.session(session)?.project(), Some(folder.as_path()));
+    assert_eq!(
+        git(&folder, &["worktree", "list", "--porcelain"])
+            .matches("worktree ")
+            .count(),
+        2
+    );
+    Ok(())
+}

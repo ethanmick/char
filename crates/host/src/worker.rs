@@ -352,6 +352,30 @@ impl Worker {
                 let session = self.session(target)?;
                 Reply::History(self.page(session.id, before, limit)?)
             }
+            Request::StartWorktree {
+                operation,
+                workspace,
+                text,
+            } => {
+                let entry = self
+                    .folders
+                    .iter()
+                    .find(|w| w.id == workspace)
+                    .ok_or_else(denied)?;
+                verify(&entry.path)?;
+                let session = self.runtime.start_once(
+                    operation,
+                    &self.default,
+                    &entry.path,
+                    (worktree::ID, worktree::CURRENT),
+                    text,
+                )?;
+                self.notify(session, None)?;
+                Reply::Created(SessionRef {
+                    runtime: self.id,
+                    session,
+                })
+            }
             Request::Create {
                 operation,
                 workspace,

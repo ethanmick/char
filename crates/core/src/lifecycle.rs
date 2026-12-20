@@ -61,7 +61,6 @@ impl<S: Storage> Runtime<S> {
         session: &mut Session,
         plugin: String,
         value: String,
-        remember: bool,
     ) -> Result<i64> {
         if session.setup.started {
             return Err(Failure::new(
@@ -75,7 +74,7 @@ impl<S: Storage> Runtime<S> {
         self.store.write(
             session.id,
             session.activity,
-            Write::Setup(&session.setup, remember.then_some((&plugin, &choice))),
+            Write::Setup(&session.setup, Some((&plugin, &choice))),
         )
     }
 
@@ -170,12 +169,46 @@ impl<S: Storage> Runtime<S> {
         Ok(())
     }
 
+    /// Prepare the checkout and harness before publishing a session. The first
+    /// message, receipt, binding and session are committed together. No project
+    /// preference is changed and failed setup cannot leave an empty chat.
+    pub fn start_once(
+        &mut self,
+        operation: OperationId,
+        harness: &str,
+        folder: &Path,
+        option: (&str, &str),
+        text: String,
+    ) -> Result<SessionId> {
+        let path = folder
+            .to_str()
+            .ok_or_else(|| invalid("workspace encoding"))?;
+        let receipt = Receipt::new(
+            operation,
+            &["start", harness, path, option.0, option.1, &text],
+        );
+        if let Some((id, _)) = self.store.lookup(&receipt)? {
+            return Ok(id);
+        }
+        nonempty(&text)?;
+        self.harness(harness)?;
+        let mut session = self.store.plan(harness, "New chat", folder)?;
+        let id = session.id;
+        session
+            .setup
+            .options
+            .insert(option.0.into(), option.1.into());
+        self.begin(session, &Input::Message(text), None, Some(&receipt), true)?;
+        Ok(id)
+    }
+
     pub(super) fn begin(
         &mut self,
         mut session: Session,
         input: &Input,
         archive: Option<Archive>,
         receipt: Option<&Receipt>,
+        create: bool,
     ) -> Result<i64> {
         let fresh = !session.setup.started;
         let result = (|| {
@@ -186,7 +219,12 @@ impl<S: Storage> Runtime<S> {
             let rev = self.store.write(
                 session.id,
                 Activity::Running,
-                Write::Begin(input, &session.setup, receipt),
+                Write::Begin {
+                    input,
+                    setup: &session.setup,
+                    receipt,
+                    create: create.then_some(&session),
+                },
             )?;
             self.runs.insert(session.id, run);
             Ok(rev)

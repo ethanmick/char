@@ -97,6 +97,12 @@ pub enum Request {
         harness: String,
         title: String,
     },
+    /// Create and submit in a fresh Git worktree as a single operation.
+    StartWorktree {
+        operation: OperationId,
+        workspace: WorkspaceRef,
+        text: String,
+    },
     Command {
         operation: OperationId,
         target: SessionRef,

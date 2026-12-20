@@ -326,17 +326,18 @@ fn partial_override_keeps_native_selection_and_the_inherited_controls() {
 fn native_scroll_replaces_the_mounted_range_in_a_large_list() {
     let ui = render_sidebar(
         json!([
-            // The async sidebar must have mounted before a coordinate scroll can hit it.
-            {"t":0.1,"type":"move","key":"new","wait_s":3},
+            // Only the mounted TSX fixture has this control. The native
+            // startup placeholder also has New chat and Search.
+            {"t":0.1,"type":"move","key":"archive-filter","wait_s":3},
             {"t":0.2,"type":"scroll","x":130,"y":300,"dy":-3800,"dur":0.4}
         ]),
         Some(
             r#"
         import React from "react";
-        import { ChatSidebar, VirtualList, Text } from "@char/ui";
+        import { ArchiveFilter, ChatSidebar, VirtualList, Text } from "@char/ui";
         const items=Array.from({length:5000},(_,i)=>String(i));
         function List(){return <VirtualList items={items} itemKey={s=>s} renderItem={s=><Text>{"Line "+s}</Text>}/>}
-        export default props=><ChatSidebar {...props} parts={{SessionList:List}}/>
+        export default props=><ChatSidebar {...props} parts={{SessionList:List,Heading:ArchiveFilter}}/>
     "#,
         ),
     );
@@ -487,7 +488,9 @@ fn ember_never_falls_back_to_local_and_preserves_text_on_failure() {
         json!([
           {"t":0.1,"type":"type","text":"Keep my input","every":0.005},
           {"t":0.25,"type":"key","name":"Enter"},
-          {"t":0.55,"type":"tap","key":"details","wait_s":4}
+          {"t":0.5,"type":"move","key":"details","wait_s":4},
+          {"t":0.6,"type":"key","name":"Enter"},
+          {"t":0.9,"type":"tap","key":"details","wait_s":4}
         ]),
     );
     assert!(
@@ -502,6 +505,11 @@ fn ember_never_falls_back_to_local_and_preserves_text_on_failure() {
             .sessions
             .iter()
             .all(|s| !s.setup.started)
+    );
+    assert_eq!(
+        host.catalog().unwrap().sessions.len(),
+        1,
+        "only the initial workspace chat should remain after two failures"
     );
 }
 

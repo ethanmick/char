@@ -1,6 +1,6 @@
 //! A bundled, opt-in native shell. Owns no runtime and no Chat selection.
 use char_api::{
-    Command, Failure, Input, Result,
+    Failure, Result,
     client::{SessionRef, Uuid},
 };
 use char_client::Client;
@@ -30,43 +30,8 @@ impl Project {
     fn dispatch(&self, text: String) -> Result<SessionRef> {
         let client = (self.connect)()?;
         let workspace = client.register(&self.folder)?;
-        let harness = client.catalog()?.default_harness;
-        let id = client.create(workspace.id, &harness, "New chat", Uuid::new_v4())?;
-        let snapshot = client.open(id.session)?;
-        let picker = snapshot.worktree.ok_or_else(|| {
-            Failure::new(
-                "ember.worktree",
-                "Choose a Git project with a commit and reopen Char.",
-                "Open new session: no worktree picker available",
-            )
-        })?;
-        client.command(
-            id,
-            snapshot.session.guard,
-            Command::ConfigureOnce {
-                plugin: picker.plugin.clone(),
-                value: picker.current.clone(),
-            },
-            Uuid::new_v4(),
-        )?;
-        let fresh = client.open(id.session)?;
-        if fresh.session.setup.started
-            || !fresh.draft.is_empty()
-            || fresh.session.setup.options.get(&picker.plugin) != Some(&picker.current)
-        {
-            return Err(Failure::new(
-                "ember.changed",
-                "This chat changed. Check it in the workspace before trying again.",
-                "Submit new session: setup or draft changed after configuring worktree",
-            ));
-        }
         client
-            .command(
-                id,
-                fresh.session.guard,
-                Command::Submit(Input::Message(text)),
-                Uuid::new_v4(),
-            )
+            .start_worktree(workspace.id, text, Uuid::new_v4())
             .map_err(|mut e| {
                 match e.site.as_str() {
                     "worktree.base.commit" => {
@@ -80,21 +45,17 @@ impl Project {
                             "Couldn’t create the worktree. Check the worktree folder and try again."
                                 .into()
                     }
-                    site if site.starts_with("client.") || site.starts_with("rpc.") => {
+                    "client.offline" => {
                         e.message =
                             "Couldn’t confirm the start. Check the workspace before retrying."
                                 .into()
                     }
                     _ => {}
                 }
-                e.condition = format!(
-                    "Submit session {}: {} · {}",
-                    id.session, e.site, e.condition
-                );
+                e.condition = format!("Start worktree chat: {} · {}", e.site, e.condition);
                 e.site = "ember.submit".into();
                 e
-            })?;
-        Ok(id)
+            })
     }
 }
 
