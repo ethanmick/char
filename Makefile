@@ -72,6 +72,13 @@ test: ## Run all offline tests, including headless UI tests
 	cargo test --locked --workspace --all-features
 	npm --prefix packages/ui test
 
+.PHONY: test-linux
+test-linux: ## Build the CLI and test the server and shared crates without the GUI or Node
+	cargo build --locked -p char
+	cargo test --locked --workspace --all-features \
+		--exclude char-desktop --exclude char-ios --exclude char-ember \
+		--exclude 'char-ui-*' --exclude char-views
+
 test-ui: ## Run just the headless desktop tests
 	cargo test --locked -p char-desktop --features scripted --test ui --test contributions --test comparison --test conversation --test customize --test reload
 

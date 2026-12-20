@@ -9,6 +9,9 @@ fn render(home: &Path, script: Value) -> Vec<Value> {
     render_until(home, script, "1.25")
 }
 fn render_until(home: &Path, script: Value, at: &str) -> Vec<Value> {
+    // As in ui.rs, keep real-time input on one headless window at a time.
+    static RENDER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _frame = RENDER.lock().unwrap_or_else(|e| e.into_inner());
     let events = home.join("events.json");
     let tree = home.join("tree.json");
     fs::write(&events, script.to_string()).unwrap();
@@ -150,6 +153,7 @@ fn setup_editors(home: &Path, draft: &str, tick_ms: u64) -> (i64, char_api::clie
             return <Workspace pt={40}>
                 <Main px={18} pb={16}>
                     <Region name="Conversation" />
+                    <Region name="Notices" />
                     <Region name="Composer" />
                 </Main>
                 <Main px={18} pb={16}>
@@ -211,6 +215,8 @@ fn escape_after_blur_never_cancels_another_pane() {
     let result = render_until(
         &home,
         json!([
+            {"t":0.01,"type":"move","key":format!("send-{other}"),"wait_s":4},
+            {"t":0.06,"type":"move","key":"send","wait_s":4},
             {"t":0.15,"type":"tap","key":"input","wait_s":3},
             {"t":0.25,"type":"key","name":"Enter"},
             {"t":0.40,"type":"move","key":"stop","wait_s":3},
@@ -234,9 +240,13 @@ fn simultaneous_approval_buttons_address_only_their_own_request() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().canonicalize().unwrap();
     let (_, other) = setup_editors(&home, "permission", 10);
+    // The primary input can appear before the two-pane workspace mounts.
+    // Wait for the other toolbar before opening the first approval.
     let result = render_until(
         &home,
         json!([
+            {"t":0.01,"type":"move","key":format!("send-{other}"),"wait_s":4},
+            {"t":0.06,"type":"move","key":"send","wait_s":4},
             {"t":0.15,"type":"tap","key":"input","wait_s":4},
             {"t":0.25,"type":"key","name":"Enter"},
             {"t":0.4,"type":"move","key":"allow","wait_s":3},
@@ -247,8 +257,18 @@ fn simultaneous_approval_buttons_address_only_their_own_request() {
         ]),
         "1.95",
     );
-    assert!(result.iter().any(|e| e["key"] == "allow"));
-    assert!(result.iter().any(|e| e["key"] == "deny"));
+    for key in ["allow", "deny"] {
+        let button = result.iter().find(|e| e["key"] == key).unwrap();
+        let rect = &button["rect"];
+        assert!(
+            rect[0].as_f64().unwrap() + rect[2].as_f64().unwrap() <= 660.,
+            "{button}"
+        );
+        assert!(
+            rect[1].as_f64().unwrap() + rect[3].as_f64().unwrap() <= 760.,
+            "{button}"
+        );
+    }
     assert!(
         !result
             .iter()
