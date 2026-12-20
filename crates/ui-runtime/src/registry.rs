@@ -260,6 +260,21 @@ fn scoped_profile(profile: &Value, region: &str, plugins: &[Value]) -> Value {
     result
 }
 
+fn bundled_composer() -> [Value; 2] {
+    let worktree = json!({"id":"local.worktree","contributes":[
+        {"id":"setup","region":"Composer","slot":"composer.setup","entry":"Desktop.tsx"}
+    ], "modules":{"Desktop.tsx":include_str!("../../../plugins/session/worktree/ui/Desktop.tsx")}});
+    let mut freehand: Value = serde_json::from_str(include_str!(
+        "../../../plugins/harnesses/freehand/ui/plugin.json"
+    ))
+    .expect("valid bundled Freehand UI manifest");
+    freehand["modules"] = json!({
+        "Settings.tsx": include_str!("../../../plugins/harnesses/freehand/ui/Settings.tsx"),
+        "Menu.tsx": include_str!("../../../plugins/harnesses/freehand/ui/Menu.tsx"),
+    });
+    [worktree, freehand]
+}
+
 pub fn load(path: Option<&Path>, region: &str, default: &str) -> Result<String> {
     bundle(path, region, default, None, None)
 }
@@ -289,10 +304,12 @@ pub(super) fn bundle(
     } else {
         modules.insert(entry.clone(), default.to_owned());
     }
-    if region == "Composer" && !disabled(&profile, "local.worktree") {
-        plugins.push(json!({"id":"local.worktree","contributes":[
-            {"id":"setup","slot":"composer.setup","entry":"Desktop.tsx"}
-        ], "modules":{"Desktop.tsx":include_str!("../../../plugins/session/worktree/ui/Desktop.tsx")}}));
+    if region == "Composer" {
+        plugins.extend(
+            bundled_composer()
+                .into_iter()
+                .filter(|plugin| !disabled(&profile, plugin["id"].as_str().unwrap())),
+        );
     }
     if let Some(root) = root {
         let packages = packages(root, &profile)?;
@@ -495,15 +512,28 @@ pub fn inspect(root: &Path) -> Result<Value> {
     let packages = packages(root, &profile)?;
     let shortcuts = bindings(&profile, &packages)?;
     let manifests: Vec<_> = packages.values().map(|p| &p.manifest).collect();
+    let mut placements = json!({
+        "composer.leading":["local.chat#harness","local.chat#separator","local.chat#folder"],
+        "composer.trailing":["local.chat#stop","local.chat#send"],
+        "header.actions":["local.chat#archive"],
+        "customize.prompts":["local.chat#customize.harness","local.chat#customize.group"]
+    });
+    for plugin in bundled_composer() {
+        let owner = plugin["id"].as_str().unwrap();
+        for item in plugin["contributes"].as_array().unwrap() {
+            let point = item["slot"].as_str().or(item["part"].as_str()).unwrap();
+            let id = item["id"].as_str().unwrap();
+            let qualified = json!(format!("{owner}#{id}"));
+            if let Some(group) = placements[point].as_array_mut() {
+                group.push(qualified);
+            } else {
+                placements[point] = json!([qualified]);
+            }
+        }
+    }
     Ok(json!({
         "sdk":1,
-        "bundledPlacements":{
-            "composer.leading":["local.chat#harness","local.chat#separator","local.chat#folder"],
-            "composer.setup":["local.worktree#setup"],
-            "composer.trailing":["local.chat#stop","local.chat#send"],
-            "header.actions":["local.chat#archive"],
-            "customize.prompts":["local.chat#customize.harness","local.chat#customize.group"]
-        },
+        "bundledPlacements":placements,
         "slots":["workspace.inspector","customize.actions","customize.tools","customize.prompts","header.actions","welcome.prompts","composer.attachments","composer.above","composer.setup",
                  "composer.leading","composer.trailing","composer.below","sidebar.actions","sidebar.footer",
                  "sidebar.session.leading","sidebar.session.trailing","sidebar.pinned","sidebar.filter","conversation.before","conversation.after",
@@ -512,7 +542,7 @@ pub fn inspect(root: &Path) -> Result<Value> {
                  "sidebar.SessionList","sidebar.Heading","sidebar.Footer","sidebar.GroupHeader","sidebar.HostRow",
                  "sidebar.SessionTitle","sidebar.groupBy",
                  "sidebar.sortBy","sidebar.parentOf","sidebar.SessionRow","sidebar.Leading","sidebar.Trailing","header.Title","welcome.Greeting",
-                 "composer.Editor","composer.Toolbar","worktree.Mode","worktree.Branch","worktree.Path",
+                 "composer.Editor","composer.Toolbar","composer.Harness","worktree.Mode","worktree.Branch","worktree.Path",
                  "session.offline","session.progress","session.archived","session.stopped","session.unbound",
                  "session.unavailable","conversation.assistantMessage","conversation.userMessage",
                  "conversation.toolCall","conversation.toolGroup","conversation.messageGroup",

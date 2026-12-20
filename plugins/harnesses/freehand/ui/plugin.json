@@ -1,0 +1,8 @@
+{
+  "id": "local.freehand",
+  "sdk": 1,
+  "contributes": [
+    { "id": "settings", "region": "Composer", "slot": "composer.below", "entry": "Settings.tsx" },
+    { "id": "menu", "region": "Composer", "part": "composer.Harness", "mode": "wrap", "entry": "Menu.tsx" }
+  ]
+}

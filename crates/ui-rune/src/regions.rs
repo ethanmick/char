@@ -210,9 +210,10 @@ impl Window {
         let has_messages = !chat.items.is_empty();
         let session = current.map(|c| {
             let title = projected_title(c);
+            let choices = chat.harness_choices();
             json!({"id":c.id.to_string(),"number":c.id.session,"title":title,"harness":c.harness,
                 "harnessId":c.session.harness,
-                "chooseHarness":chat.can_choose_harness() && chat.supports(char_freehand::ID) && chat.supports("local.codex#harness"),
+                "chooseHarness":!choices.is_empty(),"harnessChoices":choices,
                 "freehandSettings":chat.local_session()&&self.freehand_dir().is_some()&&chat.supports(char_freehand::ID),
                 "connected":self.freehand_ready,
                 "billing":if self.freehand_api{"API credits"}else{"ChatGPT plan"},

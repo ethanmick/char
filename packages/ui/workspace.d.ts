@@ -21,6 +21,7 @@ declare module "@char/ui" {
     harness: string;
     harnessId?: string;
     chooseHarness?: boolean;
+    harnessChoices?: [string, string][];
     freehandSettings?: boolean;
     connected?: boolean;
     billing?: string;
@@ -73,6 +74,10 @@ declare module "@char/ui" {
   >;
   export const MessageEditor: ComponentType<Style & { placeholder?: string; label?: string }>;
   export const Divider: ComponentType<Style & { vertical?: boolean }>;
+  export type HarnessMenuProps = {
+    options: [string, string][];
+    help: string;
+  };
   export const Menu: ComponentType<
     Style & { label: string; value: string; options: [string, string][]; children?: ReactNode } & (
         | { command: "configure" | "harness" }
