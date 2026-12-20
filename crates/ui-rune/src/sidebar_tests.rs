@@ -872,3 +872,37 @@ fn accepted_folder_choice_does_not_focus_the_previous_action() {
         });
     }
 }
+
+#[test]
+fn failed_remote_open_returns_to_the_draft_unless_search_has_focus() {
+    for search in [false, true] {
+        let (mut w, _driver) = picker_window();
+        let remote = w.chat.selected.unwrap().runtime;
+        let original = w.chat.threads[0].id;
+        w.chat.selected = Some(original);
+        w.chat.draft = "Keep me".into();
+        w.input = TextEdit::new(w.chat.draft.clone());
+        w.picker = Some(picker::Picker::Folders(remote));
+        let mut rt = Runtime::new(w, view::render, (1100., 760.), Env::new(true, 1.));
+        rt.frame(0.);
+        rt.click("workspace-0");
+        rt.frame(0.1);
+        if search {
+            rt.click("search");
+            rt.frame(0.1);
+        }
+        rt.update(|w, tx| {
+            w.receive(
+                Event::OpenError(
+                    remote,
+                    Failure::new("test.open", "Choose another folder.", "folder removed"),
+                ),
+                tx,
+            );
+            assert_eq!(w.chat.selected, Some(original));
+            assert_eq!(w.chat.draft, "Keep me");
+        });
+        rt.frame(0.1);
+        rt.update(|_, tx| assert_eq!(tx.focused(), Some(if search { "search" } else { "input" })));
+    }
+}

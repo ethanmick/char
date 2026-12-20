@@ -155,6 +155,8 @@ impl Window {
     /// Return whether Rune needs to commit a new view for this delivery.
     fn receive(&mut self, event: Event, tx: &mut Tx) -> bool {
         let receipt = matches!(event, Event::Saved(..));
+        let failed_open = matches!(&event, Event::OpenError(runtime, _) | Event::Offline(runtime, _)
+            if self.chat.opening_target() == Some(*runtime));
         let opening = if let Event::Open(id, _) = &event {
             Some(*id)
         } else {
@@ -245,7 +247,13 @@ impl Window {
             self.sidebar
                 .sync(&self.chat, &self.search.text, catalog, changed);
         }
-        if opened || sent || configured || (was_working && self.chat.progress().is_none()) {
+        if failed_open {
+            // The request cleared focus on acceptance. Leave a newer interaction
+            // alone and do not scroll the transcript on a failed navigation.
+            if self.picker.is_none() && tx.focused().is_none() && !keep_search {
+                self.focus_composer(tx);
+            }
+        } else if opened || sent || configured || (was_working && self.chat.progress().is_none()) {
             tx.scroll_to_bottom("timeline");
             if self.picker.is_some() {
                 return true;

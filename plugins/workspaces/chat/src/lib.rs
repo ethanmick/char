@@ -160,6 +160,11 @@ impl Chat {
         Ok((chat, driver))
     }
 
+    /// Only this runtime's pending open can still change the navigation selection.
+    pub fn opening_target(&self) -> Option<RuntimeId> {
+        self.focus
+    }
+
     /// Wait for the initial snapshot before offering an editor or commands.
     pub fn loading(&self) -> bool {
         self.selected.is_some_and(|id| {
