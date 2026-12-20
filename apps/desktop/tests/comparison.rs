@@ -209,7 +209,10 @@ fn secondary_composer_submits_only_to_its_bound_session() {
 fn escape_after_blur_never_cancels_another_pane() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().canonicalize().unwrap();
-    let (_, other) = setup_editors(&home, "slow", 100);
+    // The key exists one frame before the toolbar is laid out. Give each
+    // pane time to settle after submission before targeting its Stop button.
+    // Keep the slow streams active throughout the longer interaction.
+    let (_, other) = setup_editors(&home, "slow", 200);
     let key = format!("input-{other}");
     let other_stop = format!("stop-{other}");
     let result = render_until(
@@ -219,17 +222,17 @@ fn escape_after_blur_never_cancels_another_pane() {
             {"t":0.06,"type":"move","key":"send","wait_s":4},
             {"t":0.15,"type":"tap","key":"input","wait_s":3},
             {"t":0.25,"type":"key","name":"Enter"},
-            {"t":0.40,"type":"move","key":"stop","wait_s":3},
-            {"t":0.55,"type":"tap","key":key,"wait_s":3},
-            {"t":0.70,"type":"ime","commit":"slow"},
-            {"t":0.80,"type":"key","name":"Enter"},
-            {"t":1.00,"type":"move","key":other_stop,"wait_s":3},
-            {"t":1.20,"type":"key","name":"Escape"},
-            {"t":1.35,"type":"key","name":"Escape"},
-            {"t":1.65,"type":"move","key":format!("send-{other}"),"wait_s":3},
-            {"t":1.85,"type":"key","name":"Escape"}
+            {"t":0.78,"type":"move","key":"stop","wait_s":3},
+            {"t":0.95,"type":"tap","key":key,"wait_s":3},
+            {"t":1.12,"type":"ime","commit":"slow"},
+            {"t":1.25,"type":"key","name":"Enter"},
+            {"t":1.85,"type":"move","key":other_stop,"wait_s":3},
+            {"t":2.05,"type":"key","name":"Escape"},
+            {"t":2.20,"type":"key","name":"Escape"},
+            {"t":2.65,"type":"move","key":format!("send-{other}"),"wait_s":3},
+            {"t":2.85,"type":"key","name":"Escape"}
         ]),
-        "2.25",
+        "3.25",
     );
     assert!(result.iter().any(|e| e["key"] == "stop"));
     assert!(!result.iter().any(|e| e["key"] == other_stop));

@@ -212,7 +212,13 @@ fn cancel_or_crash_during_command_never_replays_and_recovers_steering() {
     let mut rt = mock(tmp.path(), &l);
     let server = server(
         l.try_clone().unwrap(),
-        vec![shell("touch started; sleep 1; touch leaked", 100), answer()],
+        vec![
+            shell(
+                "touch started; while [ ! -f release ]; do sleep 0.05; done; touch leaked",
+                15,
+            ),
+            answer(),
+        ],
     );
     let id = rt.create_in(ID, "test", Some(tmp.path())).unwrap().id;
     start(&mut rt, id, "original");
@@ -221,13 +227,15 @@ fn cancel_or_crash_during_command_never_replays_and_recovers_steering() {
         |_, c| matches!(c,Change::Tool(t) if t.phase==ToolPhase::Running),
     );
     rt.tick().unwrap();
-    for _ in 0..200 {
-        if tmp.path().join("started").exists() {
-            break;
-        }
-        thread::sleep(Duration::from_millis(5))
+    // Wait for Bash itself. The Running notice precedes login shell startup.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !tmp.path().join("started").exists() {
+        assert!(
+            Instant::now() < deadline,
+            "Bash did not reach the cancellation barrier"
+        );
+        thread::sleep(Duration::from_millis(10));
     }
-    assert!(tmp.path().join("started").exists());
     rt.dispatch(id, Command::Steer("recover me".into()))
         .unwrap();
     drop(rt);
@@ -238,6 +246,9 @@ fn cancel_or_crash_during_command_never_replays_and_recovers_steering() {
     let last = req[1]["input"].to_string();
     assert!(last.contains("outcome is unknown"));
     assert_eq!(last.matches("recover me").count(), 1);
+    // The resumed worker acquired the session lock after its predecessor exited.
+    // A surviving child would now leave evidence instead of hanging the test.
+    fs::write(tmp.path().join("release"), "").unwrap();
     thread::sleep(Duration::from_millis(1100));
     assert!(!tmp.path().join("leaked").exists())
 }
