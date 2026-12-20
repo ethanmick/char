@@ -212,6 +212,8 @@ fn escape_after_blur_never_cancels_another_pane() {
     let (_, other) = setup_editors(&home, "slow", 100);
     let key = format!("input-{other}");
     let other_stop = format!("stop-{other}");
+    // While the toolbar worker catches up, the shell also supplies a Stop
+    // button. Wait for each pane's own control before exercising Escape.
     let result = render_until(
         &home,
         json!([
@@ -219,11 +221,11 @@ fn escape_after_blur_never_cancels_another_pane() {
             {"t":0.06,"type":"move","key":"send","wait_s":4},
             {"t":0.15,"type":"tap","key":"input","wait_s":3},
             {"t":0.25,"type":"key","name":"Enter"},
-            {"t":0.40,"type":"move","key":"stop","wait_s":3},
+            {"t":0.40,"type":"move","key":"composer/stop","wait_s":3},
             {"t":0.55,"type":"tap","key":key,"wait_s":3},
             {"t":0.70,"type":"ime","commit":"slow"},
             {"t":0.80,"type":"key","name":"Enter"},
-            {"t":1.00,"type":"move","key":other_stop,"wait_s":3},
+            {"t":1.00,"type":"move","key":format!("composer-{other}/{other_stop}"),"wait_s":3},
             {"t":1.20,"type":"key","name":"Escape"},
             {"t":1.35,"type":"key","name":"Escape"},
             {"t":1.65,"type":"move","key":format!("send-{other}"),"wait_s":3},
