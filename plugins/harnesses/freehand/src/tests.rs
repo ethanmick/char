@@ -214,8 +214,8 @@ fn cancel_or_crash_during_command_never_replays_and_recovers_steering() {
         l.try_clone().unwrap(),
         vec![
             shell(
-                "touch started; while [ ! -f release ]; do sleep 0.05; done; touch leaked",
-                15,
+                r#"echo "$$" > pid && mv pid started; while [ ! -f release ]; do sleep 0.05; done; touch leaked"#,
+                120,
             ),
             answer(),
         ],
@@ -236,9 +236,22 @@ fn cancel_or_crash_during_command_never_replays_and_recovers_steering() {
         );
         thread::sleep(Duration::from_millis(10));
     }
+    let pid = nix::unistd::Pid::from_raw(
+        fs::read_to_string(tmp.path().join("started"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap(),
+    );
     rt.dispatch(id, Command::Steer("recover me".into()))
         .unwrap();
     drop(rt);
+    // Check the shell directly, well before its 120-second execution timeout.
+    let killed_by = Instant::now() + Duration::from_secs(3);
+    while nix::sys::signal::kill(pid, None) != Err(nix::errno::Errno::ESRCH) {
+        assert!(Instant::now() < killed_by, "Bash survived runtime shutdown");
+        thread::sleep(Duration::from_millis(10));
+    }
     let mut rt = mock(tmp.path(), &l);
     start(&mut rt, id, "continue");
     finish(&mut rt);

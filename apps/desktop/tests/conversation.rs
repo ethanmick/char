@@ -5,6 +5,10 @@ use serde_json::{Value, json};
 use std::{fs, process::Command};
 
 fn render(profile: &str, input: &str, extra: Vec<Value>) -> Vec<Value> {
+    // The native disclosures and focus transitions share the GPU. Match
+    // the real-time window isolation used by comparison.rs and ui.rs.
+    static RENDER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _frame = RENDER.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
     fs::write(
@@ -20,6 +24,7 @@ fn render(profile: &str, input: &str, extra: Vec<Value>) -> Vec<Value> {
         fs::write(home.join("ui/Conversation.tsx"), profile).unwrap();
     }
     let mut events = vec![
+        json!({"t":0.01,"type":"move","key":"send","wait_s":4}),
         json!({"t":0.2,"type":"type","text":input,"every":0.01}),
         json!({"t":0.4,"type":"key","name":"Enter"}),
     ];
