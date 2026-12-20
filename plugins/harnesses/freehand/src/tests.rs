@@ -129,6 +129,7 @@ fn edited_context_steering_and_restart_keep_timeline_and_never_replay_calls() {
         if let Change::Tool(t) = c
             && t.phase == ToolPhase::Running
         {
+            assert_eq!(t.description.as_deref(), Some("Run test"));
             rt.dispatch(id, Command::Steer("corrected".into())).unwrap();
         }
         false

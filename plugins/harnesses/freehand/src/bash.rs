@@ -131,6 +131,13 @@ pub fn run(job: &Job, call: &Value) -> Result<String> {
         },
         exit_code: None,
         duration_ms: None,
+        description: args["description"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(256).collect()),
+        input: None,
+        details: None,
         output: None,
     };
     job.sync(Output::Activity(Box::new(activity.clone())))?;
@@ -143,7 +150,7 @@ pub fn run(job: &Job, call: &Value) -> Result<String> {
     } else {
         ToolPhase::Failed
     };
-    activity.output = Some(text.chars().take(8000).collect());
+    activity.output = Some(text.clone());
     job.emit(Output::Activity(Box::new(activity)))?;
     Ok(text)
 }
