@@ -306,6 +306,24 @@ fn archive_opens_a_focused_new_chat_and_keeps_the_active_sidebar() {
 }
 
 #[test]
+fn clicking_search_during_archive_keeps_the_query_out_of_the_next_draft() {
+    let ui = render(json!([
+        {"t":0.1,"type":"type","text":"Review the launch checklist","every":0.005},
+        {"t":0.32,"type":"key","name":"Enter"},
+        {"t":0.53,"type":"move","key":"archive","wait_s":4},
+        {"t":0.7,"type":"tap","key":"archive"},
+        {"t":0.8,"type":"tap","key":"search"},
+        {"t":1.2,"type":"type","text":"checklist","every":0.01}
+    ]));
+    assert!(
+        ui.iter()
+            .any(|e| e["key"] == "search" && e["focused"] == true && e["text"] == "checklist")
+    );
+    assert!(ui.iter().any(|e| e["key"] == "input" && e["text"] == ""));
+    assert!(!ui.iter().any(|e| e["key"] == "timeline"));
+}
+
+#[test]
 fn partial_override_keeps_native_selection_and_the_inherited_controls() {
     let ui = render_sidebar(
         json!([

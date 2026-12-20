@@ -543,13 +543,20 @@ fn search(w: &Window, t: &Theme) -> El {
         .min_w(0.)
         .color(t.ink)
         .placeholder("Search chats", t.muted)
+        .on_input_press(|w: &mut Window, _, _| {
+            w.preserve_search();
+            false
+        })
         .on_focus_change(|w: &mut Window, gained, _| {
             if gained {
                 w.last_editor = None;
             }
         })
         .on_edit(|w: &mut Window| &mut w.search)
-        .on_input_change(|w: &mut Window, _| w.sync_sidebar())
+        .on_input_change(|w: &mut Window, _| {
+            w.preserve_search();
+            w.sync_sidebar();
+        })
 }
 
 pub(super) fn render(w: &Window, t: &Theme, width: f32) -> El {
@@ -647,7 +654,7 @@ pub(super) fn dispatch(w: &mut Window, tx: &mut Tx, command: Command, target: &s
         Command::Folder if !w.customizing => w.folder(tx),
         Command::Toggle => w.toggle(tx),
         Command::Find => {
-            w.find_on_open = w.chat.loading();
+            w.preserve_search();
             w.sidebar.finding |= w.choosing;
             w.choosing = false;
             w.hidden = false;

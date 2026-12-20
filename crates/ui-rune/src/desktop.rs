@@ -180,8 +180,12 @@ impl Window {
         if opened || self.input.text.as_str() != self.chat.draft {
             self.input = TextEdit::new(self.chat.draft.clone());
         }
-        // A late Open must not undo a newer Find shortcut or swallow its text.
-        let keep_search = opened && std::mem::take(&mut self.find_on_open);
+        // Search can start before the archive is acknowledged, while the
+        // replacement is opening, or before its editor mounts.
+        let keep_search = self.find_on_open;
+        if opened || (!self.chat.pending() && !self.chat.loading()) {
+            self.find_on_open = false;
+        }
         if opened {
             self.chat.close_browser();
             self.choosing = false;
@@ -224,6 +228,10 @@ impl Window {
             }
             tx.scroll_to_bottom("timeline");
         }
+    }
+
+    fn preserve_search(&mut self) {
+        self.find_on_open = self.chat.loading() || self.chat.pending();
     }
 
     fn new_chat(&mut self, tx: &mut Tx) {
