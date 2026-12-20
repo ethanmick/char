@@ -126,4 +126,14 @@ for (const file of ["../../plugins/workspaces/chat/src/Sidebar.tsx", "Grouped.ts
   render({ query: "Chat 0" });
   assert.deepEqual(plain(entries(render({ query: "" })).map(op => op.target)), ["1"]);
 }
+// A failed reopen can leave Welcome with no current session. Only offer
+// actions the remaining host can actually perform.
+const welcome = context.Char.mount(
+  readFileSync("../../plugins/workspaces/chat/src/Welcome.tsx", "utf8"), "Region",
+);
+const stopped = welcome({ session: null, host: data.hosts[0], canCreate: false, state: "stopped", hasError: true });
+assert.ok(!stopped.some(op => op.command === "new"));
+assert.ok(welcome({ hasError: false }).some(op => op.text?.includes("Reopen Char")));
+assert.ok(welcome({ state: "offline" }).some(op => op.command === "retry" && op.target === "h"));
+assert.ok(welcome({ state: "empty", canCreate: true }).some(op => op.command === "new"));
 console.log("1,000 sessions: composition, rename, selection, move, search, no-op, callbacks and archive passed");
