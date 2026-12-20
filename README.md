@@ -115,7 +115,19 @@ part while inheriting updates to its neighbors.
 To take ownership of a whole region, choose `Chat`, `Customize`, `Sidebar`, `Header`,
 `Welcome`, `Conversation`, `Notices` or `Composer`. Use the same `CHAR_HOME`
 as the app. These commands work from a checkout or with a packaged desktop
-executable, such as `target/Char.app/Contents/MacOS/Char`.
+executable, such as `target/Char.app/Contents/MacOS/char`.
+
+On macOS, the terminal client forwards `char ui` and `char sidebar` to
+`/Applications/Char.app/Contents/MacOS/char`. Plain `char` starts the terminal
+client. If you only have Char.app, add its executable directory to your shell
+path to run the desktop commands directly. In that setup, plain `char` opens
+the desktop app.
+
+```sh
+export PATH="$PATH:/Applications/Char.app/Contents/MacOS"
+char ui inspect
+char ui show Sidebar
+```
 
 | Checkout | Desktop executable arguments | Effect |
 | --- | --- | --- |
@@ -201,7 +213,7 @@ to check scaling. See [UI composition and performance](docs/ui-composition.md)
 for measurements, limits and desktop extension points.
 
 Both starters refuse to overwrite edits. Use the same `CHAR_HOME` as the app.
-With a packaged Mac app, run `target/Char.app/Contents/MacOS/Char sidebar init`,
+With a packaged Mac app, run `target/Char.app/Contents/MacOS/char sidebar init`,
 `sidebar grouped` or `sidebar restore` directly. Use `sidebar notices` for the SDK licenses.
 
 Char watches the profile sidebar entry and its local imports. It validates
@@ -333,7 +345,7 @@ and certificates in Xcode. Signing credentials stay on the Mac.
    Char and start sharing as above. The phone needs a network route to it.
 2. Choose **Pair a runtime** on the phone and copy its command. Run it on
    the computer as the sharing user. If only Char.app is installed, substitute
-   `/Applications/Char.app/Contents/MacOS/Char` for `char`. Use a stable
+   `/Applications/Char.app/Contents/MacOS/char` for `char`. Use a stable
    executable location as the device key refers to that path.
 3. Append `--host mini.local` or another reachable name if needed. The defaults
    use the Mac’s local hostname or the server hostname and port 22.
@@ -363,7 +375,7 @@ Use your SSH alias or tailnet hostname. Run these examples on each controlling
 machine, substituting its reachable destinations and remote executable paths.
 
 ```sh
-char hosts add Mini admin@mini --bin /Applications/Char.app/Contents/MacOS/Char
+char hosts add Mini admin@mini --bin /Applications/Char.app/Contents/MacOS/char
 char hosts add Linux ops@server --bin /usr/local/bin/char
 char hosts
 char workspaces --host Mini

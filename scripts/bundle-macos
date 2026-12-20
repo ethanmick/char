@@ -7,8 +7,10 @@ target_dir=$(cargo metadata --no-deps --format-version=1 | /usr/bin/plutil -extr
 app="$target_dir/Char.app"
 base="$app/Contents"
 mkdir -p "$base/MacOS" "$base/Resources"
-cp "$target_dir/release/char-desktop" "$base/MacOS/Char.next"
-mv -f "$base/MacOS/Char.next" "$base/MacOS/Char"
+cp "$target_dir/release/char-desktop" "$base/MacOS/char.next"
+# Remove the old spelling before renaming on case-insensitive volumes.
+rm -f "$base/MacOS/Char"
+mv -f "$base/MacOS/char.next" "$base/MacOS/char"
 cp apps/desktop/Info.plist "$base/Info.plist"
 xcrun actool apps/desktop/Char.icon --compile "$base/Resources" --platform macosx \
   --minimum-deployment-target 13.0 --app-icon Char --include-all-app-icons \

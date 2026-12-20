@@ -766,6 +766,21 @@ fn usage() -> Failure {
     )
 }
 fn run() -> Result<ExitCode> {
+    // The installed desktop owns its UI SDK and bundled views. Keep the
+    // terminal client independent of the renderer and its build toolchain.
+    #[cfg(target_os = "macos")]
+    if matches!(env::args().nth(1).as_deref(), Some("ui" | "sidebar")) {
+        use std::os::unix::process::CommandExt;
+        let desktop = "/Applications/Char.app/Contents/MacOS/char";
+        let error = std::process::Command::new(desktop)
+            .args(env::args_os().skip(1).filter(|arg| arg != "--details"))
+            .exec();
+        return Err(Failure::new(
+            "cli.desktop.exec",
+            "Couldn’t run the desktop command. Install Char.app in Applications and try again.",
+            format!("Execute {desktop}: {error}"),
+        ));
+    }
     if env::args().nth(1).as_deref() == Some("pair") {
         println!("{}", char_host::pair(env::args().skip(2))?);
         return Ok(ExitCode::SUCCESS);
