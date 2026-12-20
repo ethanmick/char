@@ -613,27 +613,7 @@ fn failed_directory_click_shows_the_error_and_retries_the_requested_path() {
 fn folder_popover_tracks_a_cached_custom_trigger_and_survives_its_removal() {
     let mut w = window(session_data("Existing chat"));
     w.sidebar.name = "Sidebar";
-    mount_sidebar(
-        &mut w,
-        [
-            Widget::Sidebar,
-            Widget::Box { direction: None },
-            Widget::Pressable {
-                command: Some(Command::Folder),
-                target: None,
-                label: Some("Choose folder".into()),
-                active: false,
-                disabled: false,
-            },
-            Widget::Text {
-                text: "Choose folder".into(),
-                target: None,
-                size: None,
-                weight: None,
-                color: None,
-            },
-        ],
-    );
+    mount_folder_trigger(&mut w);
     let mut rt = Runtime::new(w, view::render, (1100., 760.), Env::new(true, 1.));
     rt.frame(0.);
     rt.click("Sidebar-3");
@@ -660,4 +640,62 @@ fn folder_popover_tracks_a_cached_custom_trigger_and_survives_its_removal() {
         .find(|e| e.key.as_deref() == Some("folder-picker"))
         .unwrap();
     assert_eq!(popup.rect, before);
+}
+
+fn mount_folder_trigger(w: &mut Window) {
+    mount_sidebar(
+        w,
+        [
+            Widget::Sidebar,
+            Widget::Box { direction: None },
+            Widget::Pressable {
+                command: Some(Command::Folder),
+                target: None,
+                label: Some("Choose folder".into()),
+                active: false,
+                disabled: false,
+            },
+            Widget::Text {
+                text: "Choose folder".into(),
+                target: None,
+                size: None,
+                weight: None,
+                color: None,
+            },
+        ],
+    );
+}
+
+#[test]
+fn shortcut_adopts_a_late_trigger_and_navigation_keeps_its_position() {
+    let (mut w, _driver) = picker_window();
+    w.sidebar.name = "Sidebar";
+    let mut rt = Runtime::new(w, view::render, (1100., 760.), Env::new(true, 1.));
+    rt.frame(0.);
+    rt.update(|w, tx| assert!(w.key(&Key::Command('o').into(), tx)));
+    rt.frame(0.4);
+    rt.update(|w, _| mount_folder_trigger(w));
+    rt.frame(0.4);
+    rt.frame(0.4);
+    let elements = rt.elements();
+    let trigger = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some("Sidebar-3"))
+        .unwrap();
+    assert_eq!(trigger.expanded, Some(true));
+    let x = trigger.rect[0];
+    let y = trigger.rect[1] + trigger.rect[3] + 6.;
+    rt.update(|w, _| mount_sidebar(w, [Widget::Sidebar, Widget::SearchInput]));
+    rt.frame(0.4);
+    for key in ["switch-runtime", "runtime-1", "browse", "back-folders"] {
+        rt.click(key);
+        rt.frame(0.4);
+        let popup = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("folder-picker"))
+            .unwrap();
+        assert!((popup.rect[0] - x).abs() < 1., "{key}: {:?}", popup.rect);
+        assert!((popup.rect[1] - y).abs() < 1., "{key}: {:?}", popup.rect);
+    }
 }

@@ -27,6 +27,13 @@ impl Window {
         self.chat.close_browser();
     }
 
+    fn show_folders(&mut self, runtime: RuntimeId, tx: &mut Tx) {
+        // Changing pages preserves the trigger, even if it is temporarily hidden.
+        self.chat.close_browser();
+        self.picker = Some(Picker::Folders(runtime));
+        tx.instant();
+    }
+
     pub(super) fn dismiss_picker(&mut self, tx: &mut Tx) {
         self.close_picker();
         tx.focus("input", false);
@@ -239,10 +246,7 @@ impl Picker {
                 if h.online {
                     entry = entry
                         .child(icon(&g::CHEVRON_RIGHT, 15.).color(t.muted))
-                        .on_press(move |w: &mut Window| {
-                            w.close_picker();
-                            w.picker = Some(Self::Folders(id));
-                        });
+                        .on_press(move |w: &mut Window, tx: &mut Tx| w.show_folders(id, tx));
                 } else if w.chat.stopped_owner(id) {
                     entry = entry
                         .child(label("Stopped · Details", 12., 500., t.accent))
@@ -300,7 +304,10 @@ impl Picker {
             .px(9.)
             .child(title(&host.name, t))
             .child(icon(&g::CHEVRON_DOWN, 15.).color(t.muted))
-            .on_press(|w: &mut Window| w.picker = Some(Self::Runtimes))
+            .on_press(|w: &mut Window, tx: &mut Tx| {
+                w.picker = Some(Self::Runtimes);
+                tx.instant();
+            })
         } else {
             row().center_y().px(9.).h(32.).child(title(&host.name, t))
         };
@@ -331,7 +338,7 @@ impl Picker {
                 }
                 rows = rows.child(entry);
             }
-            panel = panel.child(rows).child(line(t));
+            panel = panel.child(rows).child(line(t).key("browse-divider"));
         }
         panel.child(
             t.button("browse", format!("Browse folders on {}", host.name))
@@ -350,6 +357,7 @@ impl Picker {
                             details: false,
                         });
                         w.request_listing(id, None);
+                        tx.instant();
                     }
                 }),
         )
@@ -371,10 +379,7 @@ impl Picker {
             .w_full()
             .child(icon(&g::CHEVRON_LEFT, 15.).color(t.muted))
             .child(title(&host.name, t))
-            .on_press(move |w: &mut Window| {
-                w.close_picker();
-                w.picker = Some(Self::Folders(id));
-            });
+            .on_press(move |w: &mut Window, tx: &mut Tx| w.show_folders(id, tx));
         let field = text_input(path, TextStyle::new(13., 420.))
             .single_line()
             .key("remote-path")

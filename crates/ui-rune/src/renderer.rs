@@ -1029,7 +1029,8 @@ fn cached(w: &Window, t: &Theme, side: &View, id: NodeId, selected: bool, width:
                         let mut trigger = w.folder_trigger.borrow_mut();
                         // Prefer the composer for keyboard opens. A click overrides
                         // this default and owns the popover until it closes.
-                        if w.picker.is_none() && !disabled && (trigger.is_none() || key == "folder")
+                        if !disabled
+                            && (trigger.is_none() || (w.picker.is_none() && key == "folder"))
                         {
                             *trigger = Some(key.clone());
                         }
