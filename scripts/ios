@@ -3,9 +3,17 @@
 # A device build gets its identity from the developer's signing profile instead.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Use the toolchain containing the rustup-installed iOS standard library.
+if command -v rustup >/dev/null; then
+    export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+fi
 export IPHONEOS_DEPLOYMENT_TARGET=17.0
 platform=iphonesimulator
 triple=aarch64-apple-ios-sim
+# QuickJS generates its iOS bindings using Xcode's Clang target spelling.
+export LIBCLANG_PATH="${LIBCLANG_PATH:-$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib}"
+export BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim="--target=arm64-apple-ios17.0-simulator -isysroot $(xcrun --sdk iphonesimulator --show-sdk-path)"
+export BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios="--target=arm64-apple-ios17.0 -isysroot $(xcrun --sdk iphoneos --show-sdk-path)"
 if [[ ${1:-} == --device || ${1:-} == --install ]]; then
     platform=iphoneos
     triple=aarch64-apple-ios
@@ -19,6 +27,7 @@ app="$target/$triple/Char.app"
 mkdir -p "$app"
 cp "$target/$triple/debug/char-ios" "$app/Char"
 cp apps/ios/Info.plist "$app/"
+cp "$(find "$target/$triple/debug/build" -path "*/char-views-*/out/notices.txt" -print -quit)" "$app/ThirdPartyNotices.txt"
 if [[ ! -e "$app/Assets.car" || ! -e "$target/$triple/icon.plist" || apps/desktop/Char.icon/icon.json -nt "$app/Assets.car" || apps/desktop/Char.icon/Assets/Ember.svg -nt "$app/Assets.car" ]]; then
     xcrun actool apps/desktop/Char.icon --compile "$app" --platform "$platform" \
         --target-device iphone --minimum-deployment-target "$IPHONEOS_DEPLOYMENT_TARGET" \

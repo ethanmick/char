@@ -20,6 +20,7 @@ pub struct Routes {
     senders: HashMap<RuntimeId, mpsc::SyncSender<Action>>,
 }
 pub enum Action {
+    WatchViews(RuntimeId, String, u16, Vec<String>),
     Select(SessionRef),
     New(WorkspaceRef),
     Folder(RuntimeId, PathBuf),
@@ -29,6 +30,7 @@ pub enum Action {
     Retry,
 }
 pub enum Event {
+    Views(RuntimeId, Vec<ViewBundle>),
     Connected(Catalog),
     Browsed(Uuid, Result<Folders>),
     Registered(Workspace),
@@ -73,6 +75,7 @@ impl Routes {
             Action::Select(s) | Action::Earlier(s, _) | Action::Run(s, ..) => s.runtime,
             Action::New(w) => w.runtime,
             Action::Folder(runtime, _) | Action::Browse(runtime, ..) => *runtime,
+            Action::WatchViews(runtime, ..) => *runtime,
             Action::Retry => id,
         };
         if target != id {
@@ -260,6 +263,9 @@ fn drive(
                     }
                     let _ = events.send(Event::Changed(runtime, *session, change, draft));
                 }
+                Notice::Views(bundles) => {
+                    let _ = events.send(Event::Views(runtime, bundles));
+                }
                 Notice::Stopped(error) => return Err(error),
                 Notice::Warning(error) => {
                     let _ = events.send(Event::Warning(error));
@@ -275,6 +281,18 @@ fn drive(
 
 fn handle(client: &Client, action: &Action, events: &Events) -> Result<Option<Event>> {
     Ok(Some(match action {
+        Action::WatchViews(runtime, platform, sdk, known) => {
+            let request = Request::WatchViews {
+                runtime: *runtime,
+                platform: platform.clone(),
+                sdk: *sdk,
+                known: known.clone(),
+            };
+            match client.endpoint.call(request)? {
+                Reply::Views(bundles) => Event::Views(*runtime, bundles),
+                _ => return Err(crate::unexpected()),
+            }
+        }
         Action::Select(id) => Event::Open(*id, client.open(id.session)?),
         Action::Browse(_, token, path) => {
             let result = client.browse(path.clone());

@@ -10,8 +10,8 @@ use std::{
     time::Duration,
 };
 
-const SDK: &str = include_str!(concat!(env!("OUT_DIR"), "/react.js"));
-pub const NOTICES: &str = include_str!(concat!(env!("OUT_DIR"), "/notices.txt"));
+pub use char_views::NOTICES;
+use char_views::SDK;
 const LIMIT: u64 = 8 * 1024 * 1024;
 type Result<T> = std::result::Result<T, &'static str>;
 

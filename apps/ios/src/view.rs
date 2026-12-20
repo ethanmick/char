@@ -1,13 +1,15 @@
 //! Rune navigation and touch presentation only.
 use char_api::{Activity, Result, client::RuntimeId};
 use char_chat::{Chat, Event, ThreadDisplay};
-use char_ios::{Connection, Phone};
+use char_ios::{Connection, Phone, setup::Slot};
 use char_ui_rune::shared::*;
+use char_views::{Kind, Node, Press};
 use rune::{
     App, AppHandle, AppSpec, Cx, El, ScrollSpec, TextEdit, TextStyle, Tx, auto_grow, col, el, icon,
     row, text_input,
 };
 use rune_kit_core::glyphs as g;
+use serde_json::json;
 use std::thread;
 
 #[derive(Default, Clone, Copy, PartialEq)]
@@ -33,6 +35,9 @@ struct Window {
     details: bool,
     copied: Option<i64>,
     opening: bool,
+    slot: Slot,
+    picker: Option<(u64, u32, String)>,
+    query: TextEdit,
 }
 impl Conversation for Window {
     fn chat(&mut self) -> &mut Chat {
@@ -59,6 +64,7 @@ impl Window {
         self.opening = false;
         self.chat().global = None;
         self.chat().close_browser();
+        self.picker = None;
         self.screen = screen;
         if screen == Screen::Pair {
             self.command.clear();
@@ -76,10 +82,34 @@ impl Window {
             drive(Box::new(move |event| {
                 handle.update(move |w, tx| {
                     let phone = w.phone.as_mut().unwrap();
+                    #[cfg(all(target_abi = "sim", debug_assertions))]
+                    let connected = matches!(&event, Event::Connected(..));
                     let opened = matches!(&event, Event::Open(..));
                     let failed = matches!(&event, Event::OpenError(..) | Event::Offline(..));
                     if !phone.receive(id, token, event) {
                         return;
+                    }
+                    #[cfg(all(target_abi = "sim", debug_assertions))]
+                    if connected
+                        && phone.chat.selected.is_none()
+                        && let Some(path) = std::env::var_os("CHAR_SIM_DEMO")
+                    {
+                        w.opening = true;
+                        phone
+                            .chat
+                            .start_in(id, std::path::PathBuf::from(path).join("example"));
+                    }
+                    let handle = w.handle.clone().unwrap();
+                    let generation = w.slot.generation();
+                    w.slot.sync(phone, move |generation, result| {
+                        handle.update(move |w, _| {
+                            if let Some(phone) = &mut w.phone {
+                                w.slot.receive(&mut phone.chat, generation, result);
+                            }
+                        });
+                    });
+                    if w.slot.generation() != generation && w.picker.take().is_some() {
+                        tx.blur();
                     }
                     if phone.chat.draft != w.input.text.as_str() {
                         w.input = TextEdit::new(phone.chat.draft.clone());
@@ -123,7 +153,7 @@ impl Window {
         }
     }
     fn send(&mut self, tx: &mut Tx) {
-        if !self.chat().can_send() {
+        if self.slot.busy || !self.chat().can_send() {
             return;
         }
         self.chat().send();
@@ -217,7 +247,7 @@ fn pairing(w: &Window, t: &Theme) -> El {
                 .child(label("Pair a runtime", 26., 650., t.ink)),
         )
         .child(body(
-            "Work runs on your computer. This iPhone can open all its chats and use any folder.",
+            "Pair only a computer you trust. It can supply plugin code to this iPhone. The phone can open all its chats and use any folder.",
         ))
         .child(group(t, "1    On your computer"))
         .child(body(
@@ -426,6 +456,11 @@ fn conversation(w: &Window, chat: &Chat, t: &Theme, width: f32, typing: bool) ->
     if !th.available {
         return page.child(label("Read-only chat", 15., 450., t.muted));
     }
+    if let Some((generation, id, title)) = &w.picker
+        && *generation == w.slot.generation()
+    {
+        return choices(w, chat, t, *generation, *id, title);
+    }
     let input = text_input(&w.input, TextStyle::new(17., 400.).lh(23.))
         .key("input")
         .label("Message")
@@ -467,7 +502,7 @@ fn conversation(w: &Window, chat: &Chat, t: &Theme, width: f32, typing: bool) ->
                 .on_press(|w: &mut Window| w.chat().stop()),
         );
     }
-    let can = chat.can_send();
+    let can = chat.can_send() && !w.slot.busy;
     if can || !th.busy() {
         let mut send = t
             .button("send", if th.busy() { "Steer" } else { "Send" })
@@ -489,6 +524,7 @@ fn conversation(w: &Window, chat: &Chat, t: &Theme, width: f32, typing: bool) ->
             .border(1., t.line)
             .padding(10.)
             .gap(5.)
+            .child(setup(w, chat, t).key("composer-setup"))
             .child(col().padding(6.).child(auto_grow(input, 1, 4)))
             .child(controls),
     )
@@ -562,7 +598,9 @@ fn render(w: &Window, cx: &mut Cx<Window>) -> El {
         {
             bar = bar.child(t.icon_button("back", "Back", &g::CHEVRON_LEFT).on_press(
                 |w: &mut Window, tx: &mut Tx| {
-                    if w.chat().browsing.is_some() {
+                    if w.picker.take().is_some() {
+                        tx.blur();
+                    } else if w.chat().browsing.is_some() {
                         w.go(Screen::New, tx);
                     } else {
                         w.go(Screen::Chats, tx);
@@ -643,6 +681,7 @@ fn render(w: &Window, cx: &mut Cx<Window>) -> El {
             root.child(label(format!("Forget {}?",host.name),23.,600.,t.ink).wrap_anywhere())
                 .child(label("This removes the key and recent folders from this iPhone. Work continues on the computer.",16.,420.,t.muted).wrap_anywhere())
                 .child(primary(t,"forget","Forget runtime").on_press(move |w:&mut Window,tx:&mut Tx|{
+                    if w.chat().selected.is_some_and(|s|s.runtime==id){w.slot.clear();}
                     match w.phone.as_mut().unwrap().forget(id){
                         Ok(())=>{let empty=w.chat().hosts.is_empty();w.go(if empty{Screen::Pair}else{Screen::Chats},tx);}
                         Err(e)=>w.chat().global=Some(e),
@@ -693,3 +732,248 @@ pub fn run(start: fn() -> Result<Phone>) {
     }
     app.with_state(w).run();
 }
+
+fn setup(w: &Window, chat: &Chat, t: &Theme) -> El {
+    let Some(th) = chat.current() else {
+        return el();
+    };
+    if th.session.setup.started {
+        return if th.session.setup.origin.is_some() {
+            row()
+                .gap(6.)
+                .px(6.)
+                .center_y()
+                .child(icon(&BRANCH, 15.).color(t.muted))
+                .child(label("Worktree", 13., 530., t.muted))
+        } else {
+            el()
+        };
+    }
+    let Some(p) = &chat.worktree else { return el() };
+    if let Some(tree) = &w.slot.tree {
+        return col()
+            .max_h(112.)
+            .scroll(ScrollSpec::default())
+            .child(component(w, t, tree));
+    }
+    let base = th.session.setup.options.get(&p.plugin).unwrap_or(&p.local);
+    let mut panel = row().center_y().px(6.).gap(8.);
+    if w.slot.failed {
+        panel = panel.child(
+            label("Couldn’t load controls", 13., 480., t.accent)
+                .truncate()
+                .shrink(),
+        );
+    }
+    if base != &p.local {
+        let local = p.local.clone();
+        panel = panel
+            .child(
+                label(
+                    format!("Worktree · {}", choice_name(chat, base)),
+                    13.,
+                    500.,
+                    t.ink,
+                )
+                .truncate()
+                .shrink(),
+            )
+            .child(
+                t.button("use-local", "Use Local")
+                    .child(label("Use Local", 14., 560., t.accent))
+                    .on_press(move |w: &mut Window| w.chat().configure(local.clone())),
+            );
+    }
+    panel
+}
+
+fn choice_name(chat: &Chat, value: &str) -> String {
+    chat.worktree
+        .as_ref()
+        .and_then(|p| p.branches.iter().find(|(id, _)| id == value))
+        .map(|(_, name)| name.clone())
+        .unwrap_or_else(|| value.into())
+}
+
+fn component(w: &Window, t: &Theme, node: &Node) -> El {
+    let generation = w.slot.generation();
+    let id = node.id;
+    let key = format!("setup-{generation}-{id}");
+    let enabled = !w.slot.busy && !w.phone.as_ref().unwrap().chat.pending();
+    let mut view = match &node.kind {
+        Kind::View => col().w_full().gap(4.),
+        Kind::Box { direction, gap } => {
+            let group = if direction.as_deref() == Some("row") {
+                row().center_y()
+            } else {
+                col()
+            };
+            group.w_full().gap(gap.unwrap_or(6.).clamp(0., 20.))
+        }
+        Kind::Text { text } => return label(text, 14., 510., t.ink).truncate().min_w(0.).shrink(),
+        Kind::Pressable { label: title } => {
+            let mut button = t.button(key, title).h(44.).px(10.).fill(t.soft);
+            if enabled {
+                button = button.on_press(move |w: &mut Window| {
+                    w.slot.press(generation, Press(id, json!(null)))
+                });
+            }
+            button
+        }
+        Kind::Toggle {
+            label: title,
+            value,
+        } => {
+            let on = *value;
+            let track = row()
+                .w(38.)
+                .h(24.)
+                .radius(12.)
+                .center_y()
+                .px(3.)
+                .fill(if on { t.accent } else { t.muted.alpha(0.45) })
+                .child(if on { spacer() } else { el() })
+                .child(
+                    el().size(18., 18.)
+                        .radius(9.)
+                        .fill(rune::Color::srgb(0xffffff)),
+                );
+            let mut button = t
+                .button(key, format!("{title}, {}", if on { "on" } else { "off" }))
+                .h(44.)
+                .px(6.)
+                .gap(8.)
+                .child(track)
+                .child(label(title, 14., 530., t.ink).truncate());
+            if enabled {
+                button = button.on_press(move |w: &mut Window| {
+                    w.slot.press(generation, Press(id, json!(!on)))
+                });
+            }
+            return button;
+        }
+        Kind::Picker {
+            label: title,
+            value,
+        } => {
+            let name = choice_name(&w.phone.as_ref().unwrap().chat, value);
+            let title = title.clone();
+            let mut button = t
+                .button(key, format!("{title}, {name}"))
+                .h(44.)
+                .px(8.)
+                .min_w(0.)
+                .shrink()
+                .grow(1.)
+                .fill(t.soft)
+                .child(icon(&BRANCH, 15.).color(t.muted))
+                .child(label(name, 14., 510., t.ink).min_w(0.).shrink().truncate())
+                .child(icon(&g::CHEVRON_DOWN, 14.).color(t.muted));
+            if enabled {
+                button = button.on_press(move |w: &mut Window, tx: &mut Tx| {
+                    tx.blur();
+                    w.query = TextEdit::default();
+                    w.picker = Some((generation, id, title.clone()));
+                });
+            }
+            return button;
+        }
+    };
+    for child in &node.children {
+        view = view.child(component(w, t, child));
+    }
+    view
+}
+
+fn choices(w: &Window, chat: &Chat, t: &Theme, generation: u64, id: u32, title: &str) -> El {
+    let Some(p) = &chat.worktree else { return el() };
+    let selected = chat.current().unwrap().session.setup.options.get(&p.plugin);
+    let query = w.query.text.to_string().to_lowercase();
+    let search = text_input(&w.query, TextStyle::new(16., 430.))
+        .key("choice-search")
+        .label("Search branches")
+        .single_line()
+        .autocorrect(false)
+        .autocapitalize(rune::Autocapitalize::None)
+        .h(44.)
+        .w_full()
+        .px(12.)
+        .radius(12.)
+        .fill(t.soft)
+        .color(t.ink)
+        .placeholder("Search branches", t.muted)
+        .on_edit(|w: &mut Window| &mut w.query);
+    let mut list = col()
+        .key(format!("choices-{query}"))
+        .min_h(0.)
+        .grow(1.)
+        .scroll(ScrollSpec::default());
+    let mut count = 0;
+    for (i, (value, name)) in p
+        .branches
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, name))| name.to_lowercase().contains(&query))
+    {
+        if count == 100 {
+            list = list.child(label(
+                "Refine your search to see more branches.",
+                14.,
+                450.,
+                t.muted,
+            ));
+            break;
+        }
+        count += 1;
+        let active = selected == Some(value);
+        let default = p.default_base.as_ref().unwrap_or(&p.current) == value;
+        let value = value.clone();
+        let mut item = t
+            .button(format!("choice-{i}"), name)
+            .h(48.)
+            .w_full()
+            .px(8.)
+            .child(icon(&BRANCH, 16.).color(t.muted))
+            .child(label(name, 16., 510., t.ink).truncate().min_w(0.).grow(1.));
+        if default {
+            item = item.child(label("Default", 13., 450., t.muted));
+        }
+        if active {
+            item = item.child(icon(&g::CHECK, 18.).color(t.accent));
+        }
+        list = list.child(item.on_press(move |w: &mut Window, tx: &mut Tx| {
+            w.picker = None;
+            tx.blur();
+            if !active {
+                w.slot.press(generation, Press(id, json!(value)));
+            }
+        }));
+    }
+    if count == 0 {
+        list = list.child(label("No matching branches", 15., 450., t.muted));
+    }
+    col()
+        .grow(1.)
+        .min_h(0.)
+        .gap(10.)
+        .child(
+            row()
+                .center_y()
+                .child(label(title, 21., 620., t.ink))
+                .child(spacer())
+                .child(
+                    t.button("cancel-picker", "Cancel")
+                        .child(label("Cancel", 16., 540., t.accent))
+                        .on_press(|w: &mut Window, tx: &mut Tx| {
+                            w.picker = None;
+                            tx.blur();
+                        }),
+                ),
+        )
+        .child(search)
+        .child(list)
+}
+
+#[cfg(test)]
+#[path = "setup_test.rs"]
+mod setup_test;

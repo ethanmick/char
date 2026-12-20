@@ -22,6 +22,7 @@ Run `make help` in the repository root to list commands.
 | `make desktop` | Build and launch the desktop app |
 | `make cli` | Build and launch the terminal app |
 | `make ios` | Build, install and launch on a booted iPhone simulator |
+| `make ios-demo` | Try live JSX and Git worktrees with a temporary scripted runtime in a booted iPhone simulator |
 | `make ios-build` | Build the simulator bundle |
 | `make ios-device` | Build and sign the iPhone app without a connected phone |
 | `make ios-install` | Build, sign and install on a connected iPhone |
@@ -193,7 +194,7 @@ on the owning machine with the original folder and session ID. Use the same
 
 ### Pair an iPhone
 
-Use Xcode with the iOS 27 SDK for the resizing iPhone Duo experience. The
+Building the iPhone client requires Node.js and npm for the bundled React SDK. Use Xcode with the iOS 27 SDK for the resizing iPhone Duo experience. The
 deployment target is iOS 17. On an Apple silicon Mac, boot a simulator, then run
 
 ```sh
@@ -281,12 +282,17 @@ See [ADR 0003](docs/adr/0003-session-hosts/README.md) and the
 
 In a new chat in a Git project, choose **Local** to work in the open folder
 or **Worktree** for an isolated checkout. Char remembers the last mode per
-project folder, starting with Local. Each new worktree defaults to **HEAD**,
-the current commit when you send. Select a branch to follow that branch’s tip
+project folder, starting with Local. When you enable Worktree on desktop or iPhone, Char uses the locally recorded
+default branch of origin when available, falling back to **HEAD**. It remembers
+that default for future chats when you choose a mode or branch. Existing drafts
+keep their own base. Select a branch to follow that branch’s tip
 instead. The picker lists local branches and locally known remote branches.
 Char does not fetch or copy uncommitted files.
 
-In the terminal, start a chat with `/new`, then use `/worktree`,
+The [iPhone plugin guide](docs/iphone-plugins.md) covers the simulator demo,
+device setup and live editing of the Worktree component on the runtime.
+
+In the terminal, start a chat with `/new`, then use `/worktree` for HEAD,
 `/worktree main`, `/worktree origin/main`, or `/local` before sending.
 The first message creates a detached checkout. Several chats can use the same
 base. Click **Worktree** in an active chat to copy its path. Use a branch

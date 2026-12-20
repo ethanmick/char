@@ -39,6 +39,8 @@ pub struct Guard {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Catalog {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub views: Vec<ViewSpec>,
     pub runtime: RuntimeId,
     pub default_harness: String,
     pub harnesses: std::collections::BTreeMap<String, Capabilities>,
@@ -62,6 +64,8 @@ pub struct Snapshot {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorktreePicker {
+    #[serde(default)]
+    pub default_base: Option<String>,
     pub plugin: String,
     pub local: String,
     pub current: String,
@@ -79,6 +83,12 @@ pub enum Request {
     Browse(RuntimeId, Option<PathBuf>),
     Register(RuntimeId, PathBuf),
     Catalog,
+    WatchViews {
+        runtime: RuntimeId,
+        platform: String,
+        sdk: u16,
+        known: Vec<String>,
+    },
     Open(SessionRef),
     History(SessionRef, Option<i64>, usize),
     Create {
@@ -99,6 +109,7 @@ pub enum Reply {
     Folders(Folders),
     Registered(Workspace),
     Catalog(Catalog),
+    Views(Vec<ViewBundle>),
     Open(Snapshot),
     History(Page),
     Created(SessionRef),
@@ -106,6 +117,8 @@ pub enum Reply {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Notice {
+    // Only sent to clients that explicitly subscribed.
+    Views(Vec<ViewBundle>),
     // Avoid resending metadata, paths or the original prompt for every token.
     Delta {
         session: SessionId,
@@ -122,4 +135,27 @@ pub enum Notice {
     Warning(Failure),
     /// Last diagnostic before the runtime stops.
     Stopped(Failure),
+}
+
+pub const MAX_VIEW_BYTES: usize = 64 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ViewSpec {
+    pub plugin: String,
+    pub platform: String,
+    pub slot: String,
+    pub sdk: u16,
+    pub digest: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ViewBundle {
+    pub spec: ViewSpec,
+    // Omitted for content the subscriber already has.
+    pub source: Option<String>,
+}
+
+pub fn view_digest(source: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(source.as_bytes()))
 }

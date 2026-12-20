@@ -1,0 +1,53 @@
+#!/bin/bash
+# Pair a debug simulator with a private, temporary socket. No SSH keys or live agent.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+# Use the toolchain containing the rustup-installed iOS standard library.
+if command -v rustup >/dev/null; then
+    export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+fi
+# Keep both builds small when sharing a laptop with Xcode and Simulator.
+export CARGO_PROFILE_DEV_DEBUG=${CARGO_PROFILE_DEV_DEBUG:-0}
+export CARGO_INCREMENTAL=${CARGO_INCREMENTAL:-0}
+export CARGO_PROFILE_DEV_OPT_LEVEL=${CARGO_PROFILE_DEV_OPT_LEVEL:-s}
+device=${IOS_DEVICE:-booted}
+xcrun simctl getenv "$device" HOME >/dev/null || { echo 'Boot an iPhone simulator first.' >&2; exit 1; }
+cargo build --locked -p char --features scripted
+./scripts/ios --build
+target=$(cargo metadata --locked --no-deps --format-version=1 | plutil -extract target_directory raw -o - -)
+home=$(mktemp -d /tmp/char-demo.XXXXXXXX)
+mkdir "$home/phone" "$home/ui"
+cp plugins/session/worktree/ui/iPhone.tsx "$home/ui/Worktree.ios.tsx"
+git init -q -b main "$home/example"
+(
+    cd "$home/example"
+    git config user.name "Char Demo"
+    git config user.email "demo@example.invalid"
+    git config commit.gpgsign false
+    git config core.hooksPath /dev/null
+    echo "Main branch" > Readme.md
+    git add Readme.md
+    git commit -qm "Initial project"
+    git update-ref refs/remotes/origin/main HEAD
+    git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+    git switch -qc feature
+    echo "Feature branch" > Readme.md
+    git commit -qam "Change the example"
+)
+printf '{"default_harness":"local.scripted#harness","workspaces":["%s/example"]}\n' "$home" > "$home/config.json"
+"$target/debug/char" serve --home "$home" &
+owner=$!
+trap 'kill "$owner" 2>/dev/null || true' EXIT
+for i in {1..100}; do
+    if [[ -S "$home/rpc/char.sock" ]]; then break; fi
+    sleep 0.1
+done
+[[ -S "$home/rpc/char.sock" ]] || { echo 'Demo runtime did not start.' >&2; exit 1; }
+printf '{"hosts":[{"name":"Demo","runtime":"%s","connector":"socket","destination":"","executable":""}],"recent":[]}' \
+    "$(cat "$home/rpc/runtime")" > "$home/phone/phone.json"
+xcrun simctl install "$device" "$target/aarch64-apple-ios-sim/Char.app"
+SIMCTL_CHILD_CHAR_SIM_DEMO="$home" xcrun simctl launch --terminate-running-process "$device" local.char.ios
+open "$(xcode-select -p)/Applications/Simulator.app"
+echo "Edit $home/ui/Worktree.ios.tsx to reload."
+echo "Inspect $home/worktrees after sending. Ctrl-C stops the demo runtime."
+wait "$owner"

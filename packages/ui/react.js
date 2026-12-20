@@ -24,7 +24,23 @@ function propsOf(type, p) {
   }
 }
 const no = () => false, noop = () => {}, identity = (x) => x;
-export function create() {
+export function create(rootType = "Sidebar") {
+  const mobile = rootType === "View";
+  function describe(type, props) {
+    if (!mobile) return propsOf(type, props);
+    switch (type) {
+      case "View": return {};
+      case "Box": return { direction: props.direction, gap: props.gap };
+      case "Text": return { text: props.children };
+      case "Pressable":
+        if (typeof props.onClick !== "function") throw Error("Missing click handler");
+        return { label: props.label };
+      case "Picker": case "Toggle":
+        if (typeof props.onChange !== "function") throw Error("Missing change handler");
+        return { label: props.label, value: props.value };
+      default: throw Error("Unknown native component");
+    }
+  }
   let priority = 0, error;
   let nextId = 0, ops = [];
   const container = { id: 0, children: [] };
@@ -32,21 +48,22 @@ export function create() {
   const ranges = new Map();
   const editors = new Set();
   function bind({ id, type, props }) {
+    if (mobile && (type === "Picker" || type === "Toggle")) handlers.set(id, props.onChange);
     if (type === "Pressable") handlers.set(id, props.onClick);
     if (type === "ScrollView") ranges.set(id, props.onRange);
     if (type === "SearchInput") editors.add(id);
   }
   function checkChild(parent, child) {
-    if (parent.id === 0 ? child.type !== "Sidebar" : child.type === "Sidebar") {
+    if (parent.id === 0 ? child.type !== rootType : child.type === rootType) {
       throw Error("Expected one Sidebar root");
     }
-    if (parent.id && !["Sidebar", "Box", "Pressable", "ScrollView"].includes(parent.type)) {
+    if (parent.id && ![rootType, "Box", "Pressable", "ScrollView"].includes(parent.type)) {
       throw Error("Unexpected child");
     }
   }
   function mount(node) {
     const { id, type, props, children } = node;
-    ops.push({ op: "create", id, type, ...propsOf(type, props) });
+    ops.push({ op: "create", id, type, ...describe(type, props) });
     bind(node);
     for (const child of children) {
       checkChild(node, child);
@@ -96,7 +113,7 @@ export function create() {
     commitUpdate: (node, type, prev, next) => {
       node.props = next;
       bind(node);
-      const a = propsOf(type, prev), b = propsOf(type, next);
+      const a = describe(type, prev), b = describe(type, next);
       const changed = [...new Set([...Object.keys(a), ...Object.keys(b)])].filter(k => a[k] !== b[k]);
       if (changed.length === 1 && changed[0] === "text") {
         ops.push({ op: "text", id: node.id, text: b.text });
@@ -151,7 +168,8 @@ export function create() {
     renderer.flushSyncFromReconciler(() => {
       if (click) {
         try {
-          if (handlers.get(click)?.()?.then) throw Error();
+          const result = mobile ? handlers.get(click.id)(click.value) : handlers.get(click)?.();
+          if (result?.then) throw Error();
         } catch {
           throw Error("Button callback failed");
         }
@@ -166,11 +184,20 @@ export function create() {
     drain(tasks);
     if (error) throw error;
     if (editors.size > 1) throw Error("Duplicate SearchInput");
-    if (container.children.length !== 1 || container.children[0].type !== "Sidebar") {
+    if (container.children.length !== 1 || container.children[0].type !== rootType) {
       throw Error("Expected a Sidebar");
     }
     const batch = ops;
     ops = [];
+    if (mobile) {
+      // The bounded composer tree crosses a thread boundary as one atomic frame.
+      let remaining = 48;
+      function snapshot({ id, type, children, props }, depth) {
+        if (--remaining < 0 || depth > 8) throw Error("View size");
+        return { id, type, ...describe(type, props), children: children.map(c => snapshot(c, depth + 1)) };
+      }
+      return snapshot(container.children[0], 0);
+    }
     return batch;
   };
 }

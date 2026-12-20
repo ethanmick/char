@@ -15,7 +15,8 @@ the correct working directory from the outset.
 1. **Configure.** A client sets an option by plugin ID. The plugin chooses
    what to remember for future chats. SQLite writes the draft session’s
    selection and the project preference together. The worktree plugin
-   remembers only Local or Worktree. The branch belongs to one chat.
+   remembers Local or the repository default resolved when the choice is made.
+   A manually selected base belongs to one chat.
 2. **Prepare.** After checking for duplicate inputs and busy sessions,
    run hooks in ascending order, breaking ties by registration order.
    Each sees the previous working directory and its own option. A hook

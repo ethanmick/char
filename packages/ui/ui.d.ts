@@ -78,3 +78,20 @@ declare module "@char/ui" {
   }>;
   export const ChatSidebar: ComponentType<SidebarProps & { parts?: SidebarParts; rowHeight?: number }>;
 }
+
+declare module "@char/ios" {
+  import type { ComponentType, ReactNode } from "react";
+  export type SetupProps = Readonly<{
+    value: string;
+    defaultValue: string;
+    local: string;
+    configure: (value: string) => void;
+  }>;
+  type Group = ComponentType<{ children: ReactNode; gap?: number }>;
+  export const Row: Group, Column: Group;
+  export const Text: ComponentType<{ children: string }>;
+  export const Button: ComponentType<{ children: string; onClick: () => void }>;
+  export const Toggle: ComponentType<{ label: string; value: boolean; onChange: (value: boolean) => void }>;
+  /** Searchable native sheet backed by the plugin's session choices. */
+  export const Picker: ComponentType<{ label: string; value: string; onChange: (value: string) => void }>;
+}

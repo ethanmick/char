@@ -139,6 +139,9 @@ impl Chat {
             .get_or_insert_with(Routes::default)
             .add(host, connector)
     }
+    pub fn watch_views(&mut self, id: RuntimeId, platform: &str, sdk: u16, known: Vec<String>) {
+        self.post(id, Action::WatchViews(id, platform.to_owned(), sdk, known));
+    }
     pub fn forget(&mut self, runtime: RuntimeId) {
         if let Some(routes) = self.routes.as_mut() {
             routes.remove(runtime);
@@ -548,6 +551,7 @@ impl Chat {
     }
     pub fn apply(&mut self, event: Event) {
         match event {
+            Event::Views(..) => {}
             Event::Registered(ws) => {
                 if let Some(h) = self.hosts.iter_mut().find(|h| h.id == ws.id.runtime)
                     && !h.workspaces.iter().any(|w| w.id == ws.id)

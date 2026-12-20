@@ -1,4 +1,4 @@
-.PHONY: bench-sidebar sidebar sidebar-grouped sidebar-restore test-sidebar desktop cli build release test test-ui help remote ios ios-build ios-device ios-install
+.PHONY: ios-demo bench-sidebar sidebar sidebar-grouped sidebar-restore test-sidebar desktop cli build release test test-ui help remote ios ios-build ios-device ios-install
 
 desktop: ## Build and run the desktop app
 	cargo run --locked -p char-desktop
@@ -58,3 +58,6 @@ ios-device: ## Build and sign Char for iPhone
 
 ios-install: ## Build, sign and install on a connected iPhone
 	./scripts/ios --install
+
+ios-demo: ## Try the worktree plugin in a booted simulator with an isolated Git repo and scripted runtime
+	./scripts/ios-demo

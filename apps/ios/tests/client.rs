@@ -1,48 +1,15 @@
 //! A real socket and two simultaneous viewers, with a deterministic pairing adapter.
-use char_api::{
-    Result,
-    client::{RuntimeId, Uuid},
-};
+#[path = "../src/local.rs"]
+mod local;
+use char_api::{Result, client::Uuid};
 use char_chat::ThreadDisplay;
-use char_client::{
-    Client,
-    directory::{Connector, Host, Pairing},
-};
 use char_ios::{Connection, Phone};
+use local::Local;
 use std::{
-    path::PathBuf,
     sync::{Arc, mpsc},
     thread,
     time::Duration,
 };
-
-struct Local(PathBuf);
-impl Connector for Local {
-    fn connect(&self, _: &Host) -> Result<Client> {
-        char_host::attach(&self.0)
-    }
-}
-impl Pairing for Local {
-    fn begin(&self) -> Result<String> {
-        Ok(Uuid::new_v4().to_string())
-    }
-    fn command(&self, request: &str) -> String {
-        request.into()
-    }
-    fn finish(&self, _: &str, code: &str) -> Result<Host> {
-        Ok(Host {
-            runtime: code.parse::<RuntimeId>().unwrap(),
-            name: "Test".into(),
-            connector: "socket".into(),
-            destination: String::new(),
-            executable: String::new(),
-            profile: None,
-        })
-    }
-    fn forget(&self, _: &Host) -> Result<()> {
-        Ok(())
-    }
-}
 
 #[test]
 fn pairing_starts_no_work_and_observes_another_clients_decision() -> Result<()> {

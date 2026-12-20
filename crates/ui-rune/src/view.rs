@@ -245,12 +245,13 @@ fn workspace_controls(w: &Window, t: &Theme, width: f32, mut row: El) -> El {
         .unwrap_or(&picker.local);
     let isolated = choice != picker.local;
     let mode = if isolated { "Worktree" } else { "Local" };
+    let default_base = picker.default_base.as_ref().unwrap_or(&picker.current);
     let options = [
         (picker.local.as_str(), "Local · Use this folder"),
-        (picker.current.as_str(), "Worktree · Start from a commit"),
+        (default_base.as_str(), "Worktree · Start from a commit"),
     ];
     let selected_mode = if isolated {
-        picker.current.clone()
+        default_base.clone()
     } else {
         picker.local.clone()
     };

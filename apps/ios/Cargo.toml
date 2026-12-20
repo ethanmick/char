@@ -9,7 +9,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+char-views = { path = "../../crates/views" }
 char-api.workspace = true
+char-rpc.workspace = true
 char-client.workspace = true
 char-chat.workspace = true
 char-ssh = { workspace = true, features = ["device"] }

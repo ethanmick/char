@@ -12,3 +12,4 @@ workspace = true
 rquickjs = "0.11"
 serde_json.workspace = true
 serde.workspace = true
+char-views = { path = "../views" }
