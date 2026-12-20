@@ -149,7 +149,10 @@ export function conversationComponents(ui) {
     const region = ui.useRegion();
     const explicit = session?.id ?? session;
     const id = explicit ?? region.session?.id;
-    const items = explicit == null ? region.items : region.histories?.[id];
+    // Different placements may have paged different ranges of the same session.
+    const placement = React.useId();
+    const history = region.histories?.[placement];
+    const items = explicit == null ? region.items : history?.session === id ? history.items : undefined;
     const presentation = React.useMemo(
       () => build(items ?? [], options, id),
       [
@@ -164,7 +167,7 @@ export function conversationComponents(ui) {
         options.highlights,
       ],
     );
-    return <Native session={session?.id ?? session} presentation={presentation} />;
+    return <Native placement={placement} session={explicit} presentation={presentation} />;
   }
   return {
     Conversation,

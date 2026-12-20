@@ -100,3 +100,32 @@ fn groups_consecutive_assistant_messages_under_one_heading() {
         assert!(tree.iter().any(|e| e["text"] == text), "{text}");
     }
 }
+
+#[test]
+fn swapping_disclosures_with_the_same_open_count_updates_both_rows() {
+    let tree = render(
+        r#"
+        import {Conversation} from "@char/ui";
+        export default () => <Conversation/>;
+    "#,
+        "tools",
+        vec![
+            json!({"t":0.8,"type":"tap","key":"output--3","wait_s":3}),
+            json!({"t":1.05,"type":"tap","key":"output--3","wait_s":3}),
+            json!({"t":1.36,"type":"tap","key":"output--5","wait_s":3}),
+        ],
+    );
+    for (key, action) in [("output--3", "Expand"), ("output--5", "Collapse")] {
+        assert!(
+            tree.iter()
+                .any(|e| e["key"] == key
+                    && e["label"].as_str().is_some_and(|s| s.starts_with(action)))
+        );
+    }
+    assert_eq!(
+        tree.iter()
+            .filter(|e| e["text"] == "Simulated output")
+            .count(),
+        1
+    );
+}

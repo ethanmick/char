@@ -104,7 +104,7 @@ struct PlanKey {
     error: bool,
     older: bool,
     presentation: Revision,
-    expansion: usize,
+    expansion: u64,
 }
 #[derive(Default)]
 pub(crate) struct Cache {
@@ -123,7 +123,7 @@ impl Cache {
             error: chat.error().is_some(),
             older: chat.older,
             presentation: version,
-            expansion: w.expanded.len(),
+            expansion: w.disclosure_revision,
         };
         let mut cache = self.rows.borrow_mut();
         if let Some((old, plan)) = &*cache
@@ -241,7 +241,6 @@ struct Row<'a> {
     window: &'a Window,
     item: Option<&'a Item>,
     live: bool,
-    width: f32,
     theme: &'a Theme,
     session: Option<SessionRef>,
 }
@@ -292,7 +291,7 @@ impl Row<'_> {
         if node["bubble"] == true {
             col().w_full().items_end().child(
                 col()
-                    .max_w(self.width * 0.85)
+                    .max_w_frac(0.85)
                     .radius(17.)
                     .px(16.)
                     .py(11.)
@@ -343,7 +342,7 @@ impl Row<'_> {
                 if !w.expanded.remove(&handle) {
                     w.expanded.insert(handle.clone());
                 }
-                w.transcript.rows.take();
+                w.disclosure_revision += 1;
             }
         })
     }
@@ -462,7 +461,7 @@ impl Row<'_> {
                 (Some("HistoryLoader"), None) if self.entry.key == "history" => {
                     let name = name.unwrap_or("Load earlier messages");
                     result.push(
-                        t.button("earlier", name)
+                        t.button(scoped_key("earlier", &pane), name)
                             .child(label(name, 13., 520., t.muted))
                             .on_press(move |root: &mut Window| {
                                 if let Some(w) = root.pane_mut(&pane)
@@ -496,13 +495,7 @@ impl Row<'_> {
 
 type Revision = (u64, u32, u64);
 
-pub(crate) fn render(
-    w: &Window,
-    t: &Theme,
-    width: f32,
-    presentation: &Value,
-    revision: Revision,
-) -> El {
+pub(crate) fn render(w: &Window, t: &Theme, presentation: &Value, revision: Revision) -> El {
     let entries = w.transcript.plan(w, presentation, revision);
     let keys = entries.clone();
     let session = w.chat.selected;
@@ -517,7 +510,7 @@ pub(crate) fn render(
     let gap = dimension(presentation, "gap", 16., 0., 80.);
     let key_version = (
         revision,
-        w.expanded.len(),
+        w.disclosure_revision,
         w.chat.older,
         w.chat.items.len(),
         w.chat.error().is_some(),
@@ -553,10 +546,9 @@ pub(crate) fn render(
                     .is_some_and(|t| t.session.activity == Activity::Running);
                 let version = (
                     revision,
-                    width.to_bits(),
                     dark,
                     live,
-                    w.expanded.len(),
+                    w.disclosure_revision,
                     w.copied == item.map(|m| m.id),
                     item.map(|m| (m.text.len(), m.info.updated_ms)),
                 );
@@ -566,7 +558,6 @@ pub(crate) fn render(
                         window: w,
                         item,
                         live,
-                        width,
                         theme: &Theme::new(dark),
                         session,
                     };
@@ -612,7 +603,7 @@ mod tests {
         assert!(Arc::ptr_eq(&plan, &streamed));
         let mut rt = Runtime::new(
             w,
-            |w, _| render(w, &Theme::new(true), 600., &Value::Null, (0, 0, 0)),
+            |w, _| render(w, &Theme::new(true), &Value::Null, (0, 0, 0)),
             (600., 480.),
             Env::new(true, 1.),
         );

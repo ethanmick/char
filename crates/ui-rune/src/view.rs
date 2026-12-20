@@ -10,6 +10,11 @@ impl Conversation for Window {
     fn scoped_chat(&mut self, key: &str) -> Option<&mut Chat> {
         self.pane_mut(key).map(|p| &mut p.chat)
     }
+    fn set_scoped_details(&mut self, key: &str, visible: bool) {
+        if let Some(pane) = self.pane_mut(key) {
+            pane.details = visible;
+        }
+    }
     fn copied(&mut self, id: i64) {
         self.copied = Some(id);
     }
@@ -68,7 +73,7 @@ pub(super) fn bound_editor(
             .current()
             .is_some_and(|c| c.session.activity == Activity::AwaitingApproval)
     {
-        content = content.child(scoped_notice::<Window>(chat, w.details, t, &key));
+        content = content.child(scoped_notice::<Window>(chat, pane.details, t, &key));
     }
     if !editable(pane) {
         return content.child(label(
@@ -149,7 +154,6 @@ pub(super) fn attach(w: &Window, t: &Theme, name: &str, width: f32, parent: El) 
         "Conversation" => parent.child(crate::conversation::render(
             w,
             t,
-            width,
             &serde_json::Value::Null,
             (0, 0, 0),
         )),

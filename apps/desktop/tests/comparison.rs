@@ -32,6 +32,7 @@ fn render_until(home: &Path, script: Value, at: &str) -> Vec<Value> {
 #[test]
 fn comparison_keeps_shared_session_copy_feedback_local_to_one_placement() {
     let dir = tempfile::tempdir().unwrap();
+    let long = "Bravo ".repeat(26).trim_end().to_owned();
     let folder = dir.path().canonicalize().unwrap();
     let home = &folder;
     fs::write(
@@ -44,7 +45,8 @@ fn comparison_keeps_shared_session_copy_feedback_local_to_one_placement() {
     .unwrap();
     {
         let (mut host, _) = char_host::open(home).unwrap();
-        for text in ["Alpha", "Bravo"] {
+
+        for text in ["Alpha", long.as_str()] {
             let id = host
                 .create_in(char_scripted::ID, text, Some(home))
                 .unwrap()
@@ -63,6 +65,13 @@ fn comparison_keeps_shared_session_copy_feedback_local_to_one_placement() {
     )
     .unwrap();
     let panes = render(home, json!([]));
+    let bubble = panes
+        .iter()
+        .find(|e| e["text"] == long)
+        .expect("long user message");
+    // Each pane is 440 points wide with 18 points of padding per side.
+    // The bubble adds 16 points on either side of its text.
+    assert!(bubble["rect"][2].as_f64().unwrap() + 32. <= 0.85 * (440. - 36.) + 1.);
     let mut copies: Vec<_> = panes
         .iter()
         .filter(|e| e["label"] == "Copy response")
@@ -218,4 +227,150 @@ fn escape_after_blur_never_cancels_another_pane() {
     );
     assert!(result.iter().any(|e| e["key"] == "stop"));
     assert!(!result.iter().any(|e| e["key"] == other_stop));
+}
+
+#[test]
+fn simultaneous_approval_buttons_address_only_their_own_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    let (_, other) = setup_editors(&home, "permission", 10);
+    let result = render_until(
+        &home,
+        json!([
+            {"t":0.15,"type":"tap","key":"input","wait_s":4},
+            {"t":0.25,"type":"key","name":"Enter"},
+            {"t":0.4,"type":"move","key":"allow","wait_s":3},
+            {"t":0.52,"type":"tap","key":format!("input-{other}"),"wait_s":3},
+            {"t":0.64,"type":"ime","commit":"permission"},
+            {"t":0.75,"type":"key","name":"Enter"},
+            {"t":1.15,"type":"tap","key":format!("deny-input-{other}"),"wait_s":3}
+        ]),
+        "1.95",
+    );
+    assert!(result.iter().any(|e| e["key"] == "allow"));
+    assert!(result.iter().any(|e| e["key"] == "deny"));
+    assert!(
+        !result
+            .iter()
+            .any(|e| e["key"] == format!("allow-input-{other}"))
+    );
+}
+
+#[test]
+fn bound_menu_returns_to_its_editor_and_search_leaves_that_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    let (_, other) = setup_editors(&home, "Primary draft", 5);
+    let ui = home.join("ui");
+    fs::write(ui.join("Chat.tsx"), r#"
+        import {Workspace, Main, Region, Composer, Menu, MessageEditor, Text, useRegion} from "@char/ui";
+        export default function Test(){
+          const {sessions}=useRegion();
+          const [value,choose]=React.useState("one");
+          if(sessions.length<2) return null;
+          return <Workspace><Region name="Sidebar"/><Main pt={72}>
+            <Region name="Composer"/>
+            <Composer session={sessions[1]}>
+              <MessageEditor/>
+              <Menu control="choose" label="Style" options={[["one","One"],["two","Two"]]}
+                value={value} onChange={choose}><Text>{value}</Text></Menu>
+            </Composer>
+          </Main></Workspace>;
+        }
+    "#).unwrap();
+    let result = render_until(
+        &home,
+        json!([
+            {"t":0.15,"type":"tap","key":format!("input-{other}"),"wait_s":4},
+            {"t":0.3,"type":"tap","key":"choose","wait_s":3},
+            {"t":0.46,"type":"menu-pick","id":"two"},
+            {"t":0.62,"type":"ime","commit":"Secondary draft"},
+            {"t":0.8,"type":"key","name":"f","cmd":true},
+            {"t":0.95,"type":"ime","commit":"find me"},
+            {"t":1.15,"type":"key","name":"Escape"},
+            {"t":1.33,"type":"key","name":"Escape"}
+        ]),
+        "1.65",
+    );
+    assert!(result.iter().any(|e| e["text"] == "two"));
+    assert!(
+        result
+            .iter()
+            .any(|e| e["key"] == "input" && e["text"] == "Primary draft")
+    );
+    assert!(
+        result
+            .iter()
+            .any(|e| e["key"] == format!("input-{other}") && e["text"] == "Secondary draft")
+    );
+    assert!(
+        result
+            .iter()
+            .any(|e| e["key"] == "search" && e["text"] == "")
+    );
+}
+
+#[test]
+fn loading_earlier_history_only_pages_the_requested_observer() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    fs::write(
+        home.join("config.json"),
+        json!({"embedded":true,"default_harness":char_scripted::ID}).to_string(),
+    )
+    .unwrap();
+    {
+        let (mut host, _) = char_host::open(&home).unwrap();
+        let session = host
+            .create_in(char_scripted::ID, "History", Some(&home))
+            .unwrap();
+        for _ in 0..26 {
+            host.dispatch(session.id, Command::Submit(Input::Message("A".into())))
+                .unwrap();
+            while host.has_active_runs() {
+                host.tick().unwrap();
+            }
+        }
+    }
+    fs::create_dir(home.join("ui")).unwrap();
+    // Filter the rows to keep the history controls in the viewport.
+    fs::write(
+        home.join("ui/Chat.tsx"),
+        r#"
+      import {Workspace,Main,Conversation,useRegion} from "@char/ui";
+      export default function History(){
+        const {sessions}=useRegion();
+        if (!sessions.length) return null;
+        return <Workspace pt={48}>{["a","b"].map(k=>
+          <Main key={k}><Conversation session={sessions[0]} filter={()=>false}/></Main>
+        )}</Workspace>;
+      }
+    "#,
+    )
+    .unwrap();
+    let keys = |ui: Vec<Value>| {
+        let mut controls: Vec<_> = ui
+            .into_iter()
+            .filter(|e| e["label"] == "Load earlier messages")
+            .collect();
+        controls.sort_by_key(|e| e["rect"][0].as_f64().unwrap() as i32);
+        controls
+            .into_iter()
+            .map(|e| e["key"].clone())
+            .collect::<Vec<_>>()
+    };
+    let loaders = keys(render(&home, json!([])));
+    assert_eq!(loaders.len(), 2);
+    assert_ne!(loaders[0], loaders[1]);
+    let after = render(
+        &home,
+        json!([{"t":0.55,"type":"tap","key":loaders[1],"wait_s":3}]),
+    );
+    assert!(
+        !after
+            .iter()
+            .any(|e| e["text"] == "A" || e["label"] == "Copy response"),
+        "paged rows must still be filtered"
+    );
+    assert_eq!(keys(after), loaders[..1]);
 }

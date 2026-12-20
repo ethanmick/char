@@ -255,14 +255,24 @@ impl Window {
             }
             *previous = data;
             if refresh {
-                let histories: serde_json::Map<_, _> = self
-                    .panes
-                    .iter()
-                    .filter(|(key, _)| key.starts_with(name))
-                    .filter_map(|(_, pane)| {
+                // Project each observer's own page and live IDs. Two views of
+                // the same session must not share filters or cursor boundaries.
+                let histories: serde_json::Map<_, _> = view
+                    .widgets()
+                    .filter_map(|(id, node)| {
+                        let Widget::Conversation {
+                            placement,
+                            session: Some(session),
+                            ..
+                        } = node
+                        else {
+                            return None;
+                        };
+                        let pane = self.panes.get(&format!("{name}-{}", id.0))?;
+                        let items = crate::conversation::metadata(&pane.chat);
                         Some((
-                            pane.chat.selected?.to_string(),
-                            crate::conversation::metadata(&pane.chat),
+                            placement.clone(),
+                            json!({ "session": session, "items": items }),
                         ))
                     })
                     .collect();

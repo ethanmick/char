@@ -28,6 +28,7 @@ pub struct Window {
     on_recovery: Option<Box<dyn FnOnce()>>,
     pub(crate) chat: Chat,
     pub(crate) transcript: crate::conversation::Cache,
+    pub(crate) disclosure_revision: u64,
     pub(crate) expanded: std::collections::HashSet<String>,
     pub(crate) pane_id: String,
     panes: std::collections::HashMap<String, Window>,
@@ -205,6 +206,7 @@ impl Window {
             self.details = false;
             self.copied = None;
             self.expanded.clear();
+            self.disclosure_revision += 1;
             if !keep_search {
                 self.search = TextEdit::new("");
             }
@@ -349,6 +351,12 @@ impl Window {
             .or_else(|| {
                 // Rune consumes the first Escape when leaving a text field.
                 // Retain that field's scope while no other editor has focus.
+                if !matches!(e.key, Key::Escape)
+                    || tx.focused().is_some()
+                    || !self.search.text.is_empty()
+                {
+                    return None;
+                }
                 self.last_editor
                     .clone()
                     .filter(|id| self.panes.contains_key(&format!("input-{id}")))
@@ -382,6 +390,11 @@ impl Window {
         match e.key {
             Key::Command('w') if self.background => tx.close_window(),
             Key::Command('q') | Key::Command('w') => tx.quit(),
+            Key::Escape if self.panes.values().any(|pane| pane.details) => {
+                for pane in self.panes.values_mut() {
+                    pane.details = false;
+                }
+            }
             Key::Escape if self.details => self.details = false,
             Key::Escape if self.choosing => self.choosing = false,
             Key::Escape if self.drawer => self.drawer = false,

@@ -59,7 +59,10 @@ impl View {
                     let was_following = view.follows_selection;
                     let ok = view.apply(batch);
                     let follows = view.follows_selection;
-                    if ok && follows != was_following {
+                    if ok
+                        && (follows != was_following
+                            || (mount && name != "Sidebar" && !w.panes.is_empty()))
+                    {
                         w.projected_items.set(None);
                         w.projected.set(None);
                     }
@@ -540,6 +543,11 @@ fn search(w: &Window, t: &Theme) -> El {
         .min_w(0.)
         .color(t.ink)
         .placeholder("Search chats", t.muted)
+        .on_focus_change(|w: &mut Window, gained, _| {
+            if gained {
+                w.last_editor = None;
+            }
+        })
         .on_edit(|w: &mut Window| &mut w.search)
         .on_input_change(|w: &mut Window, _| w.sync_sidebar())
 }
@@ -845,6 +853,11 @@ fn cached(w: &Window, t: &Theme, side: &View, id: NodeId, selected: bool, width:
                     .label(label.clone())
                     .color(t.ink)
                     .placeholder(placeholder.clone().unwrap_or_default(), t.muted)
+                    .on_focus_change(|w: &mut Window, gained, _| {
+                        if gained {
+                            w.last_editor = None;
+                        }
+                    })
                     .on_edit_opt(move |w: &mut Window| {
                         let view = if region == "Sidebar" {
                             &mut w.sidebar
@@ -909,6 +922,7 @@ fn cached(w: &Window, t: &Theme, side: &View, id: NodeId, selected: bool, width:
             Widget::Conversation {
                 presentation,
                 session,
+                ..
             } => {
                 let pane = if session.is_some() {
                     w.pane(&format!("{}-{}", side.name, id.0))
@@ -922,24 +936,27 @@ fn cached(w: &Window, t: &Theme, side: &View, id: NodeId, selected: bool, width:
                 if !pane.pane_id.is_empty()
                     && let Some(err) = pane.chat.error()
                 {
-                    return failure_notice(
+                    let scope = pane.pane_id.clone();
+                    let visible = pane.details;
+                    return scoped_failure(
                         Some(err),
-                        w.details,
+                        visible,
                         t,
-                        |w: &mut Window, _| w.toggle_details(),
+                        move |w: &mut Window, _| w.set_scoped_details(&scope, !visible),
                         None,
+                        &pane.pane_id,
                     );
                 }
                 return crate::conversation::render(
                     pane,
                     t,
-                    width,
                     presentation,
                     (side.generation, id.0, Tracked::version(node)),
                 );
             }
             Widget::Mount { name, .. } => return view::region(w, t, name, width),
             Widget::Menu {
+                editor,
                 label,
                 value,
                 options,
@@ -951,21 +968,45 @@ fn cached(w: &Window, t: &Theme, side: &View, id: NodeId, selected: bool, width:
                 let generation = side.generation;
                 let region = side.name;
                 let anchor = key.clone();
-                let binding = w.binding();
+                let scope = editor
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .map(|id| format!("input-{id}"))
+                    .unwrap_or_default();
+                let focus = editor.as_ref().map(|_| {
+                    if scope.is_empty() {
+                        "input".to_owned()
+                    } else {
+                        scope.clone()
+                    }
+                });
+                let binding = w.pane(&scope).map(|p| (p.observer_epoch, p.binding()));
                 t.button(key.clone(), label.clone())
                     .on_press(move |_: &mut Window, tx: &mut Tx| {
                         let sender = sender.clone();
+                        let scope = scope.clone();
+                        let focus = focus.clone();
                         tx.popup_menu(
                             menu.clone(),
                             anchor.clone(),
                             move |w: &mut Window, picked, tx| {
-                                tx.focus("input", false);
-                                if let Some(value) = picked
-                                    && binding == w.binding()
-                                    && w.valid(region, generation)
+                                if !w.valid(region, generation) {
+                                    return;
+                                }
+                                let Some(pane) = w.pane_mut(&scope) else {
+                                    return;
+                                };
+                                if (focus.is_some() || action.is_some())
+                                    && binding != Some((pane.observer_epoch, pane.binding()))
                                 {
+                                    return;
+                                }
+                                if let Some(key) = &focus {
+                                    tx.focus(key.clone(), false);
+                                }
+                                if let Some(value) = picked {
                                     if let Some(cmd) = action {
-                                        dispatch(w, tx, cmd, value)
+                                        dispatch(pane, tx, cmd, value)
                                     } else if let Some(sender) = &sender {
                                         let _ = sender.send(Message::Choose(
                                             generation,

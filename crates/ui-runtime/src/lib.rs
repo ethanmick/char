@@ -177,6 +177,7 @@ pub enum Kind {
         label: Option<String>,
     },
     Conversation {
+        placement: String,
         presentation: Value,
         session: Option<String>,
     },
@@ -186,6 +187,7 @@ pub enum Kind {
         source: String,
     },
     Menu {
+        editor: Option<String>,
         label: String,
         value: String,
         options: Vec<(String, String)>,

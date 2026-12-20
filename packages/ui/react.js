@@ -63,13 +63,13 @@ function propsOf(type, p) {
     case "Mount":
       return { ...props, name: p.name, session: p.session?.id ?? p.session };
     case "Conversation":
-      return { ...props, presentation: p.presentation ?? {}, session: p.session?.id ?? p.session };
+      return { ...props, placement: p.placement, presentation: p.presentation ?? {}, session: p.session?.id ?? p.session };
     case "Editor":
       return { ...props, placeholder: p.placeholder, session: p.session, label: p.label };
     case "Markdown":
       return { ...props, source: p.source };
     case "Menu":
-      return { ...props, label: p.label, value: p.value, options: p.options, command: p.command };
+      return { ...props, label: p.label, value: p.value, options: p.options, command: p.command, editor: p.editor };
 
     case "ScrollView":
       return { ...props, rowHeight: p.rowHeight };

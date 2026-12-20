@@ -15,8 +15,12 @@ const items = [
 ];
 function view(src, plugins = [], profile = {}) {
   const step = context.Char.mount({entry:"View.tsx", modules:{"View.tsx":src}, plugins, profile}, "Region");
-  const result = step({items, session, histories:{x:items}});
-  const op = result.find(op => op.type === "Conversation");
+  const result = step({items, session});
+  let op = result.find(op => op.type === "Conversation");
+  if (op.session) {
+    const changes = step({ histories: { [op.placement]: {session: op.session,items} } });
+    op = changes.find(o => o.id === op.id && o.type === "Conversation");
+  }
   return JSON.parse(JSON.stringify(op));
 }
 const standard = view(source);

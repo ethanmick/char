@@ -22,7 +22,7 @@ export function workspaceComponents(ui) {
   function Composer({ session, ...props }) {
     const id = session?.id ?? session;
     return (
-      <Binding.Provider value={id}>
+      <Binding.Provider value={id ?? ""}>
         <Column
           control={id ? "composer-" + id : "composer"}
           full
@@ -47,7 +47,7 @@ export function workspaceComponents(ui) {
   function MessageEditor(props) {
     const { id, busy, approval } = useComposer();
     const placeholder = approval ? "Review the request above…" : busy ? "Steer this reply…" : "Ask anything…";
-    return <Editor session={id} placeholder={placeholder} {...props} />;
+    return <Editor session={id || undefined} placeholder={placeholder} {...props} />;
   }
   const Divider = ({ vertical, ...props }) =>
     vertical ? (
@@ -61,7 +61,7 @@ export function workspaceComponents(ui) {
     </Pressable>
   );
   const Menu = ({ children, label, ...props }) => (
-    <NativeMenu label={label} px={6} gap={6} {...props}>
+    <NativeMenu editor={React.useContext(Binding)} label={label} px={6} gap={6} {...props}>
       {children ?? <Text color="ink">{label}</Text>}
       <Icon name="down" size={14} />
     </NativeMenu>
