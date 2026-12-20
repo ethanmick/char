@@ -16,8 +16,6 @@ import {
   StopButton,
   SendButton,
   HarnessLabel,
-  type HarnessMenuProps,
-  Menu,
   FolderButton,
   useRegion,
 } from "@char/ui";
@@ -32,37 +30,9 @@ function Editor() {
     </Box>
   );
 }
-function HarnessMenu({ options, help }: HarnessMenuProps) {
-  const { session } = useRegion();
-  if (!session || !options.length) return <HarnessLabel />;
-  return (
-    <Menu
-      control="harness"
-      command="harness"
-      label={"Harness: " + session.harness}
-      help={help}
-      value={session.harnessId ?? ""}
-      options={options}
-    >
-      <Icon name="terminal" />
-      <Text color="ink" weight={510}>{session.harness}</Text>
-    </Menu>
-  );
-}
-function Harness() {
-  const { session } = useRegion();
-  return (
-    <Part
-      name="composer.Harness"
-      fallback={HarnessMenu}
-      options={session?.harnessChoices ?? []}
-      help="Choose a harness"
-    />
-  );
-}
 const defaults = {
   "composer.leading": [
-    { id: "harness", component: Harness },
+    { id: "harness", component: HarnessLabel },
     { id: "separator", component: () => <Divider vertical /> },
     { id: "folder", component: FolderButton },
   ],

@@ -210,13 +210,8 @@ impl Window {
         let has_messages = !chat.items.is_empty();
         let session = current.map(|c| {
             let title = projected_title(c);
-            let choices = chat.harness_choices();
             json!({"id":c.id.to_string(),"number":c.id.session,"title":title,"harness":c.harness,
                 "harnessId":c.session.harness,
-                "chooseHarness":!choices.is_empty(),"harnessChoices":choices,
-                "freehandSettings":chat.local_session()&&self.freehand_dir().is_some()&&chat.supports(char_freehand::ID),
-                "connected":self.freehand_ready,
-                "billing":if self.freehand_api{"API credits"}else{"ChatGPT plan"},
                 "archived":archived,"activity":c.session.activity,"hasMessages":has_messages})
         });
         let state = match current {
@@ -269,6 +264,21 @@ impl Window {
                 data["canSend"] = json!(chat.can_send());
             }
             if name == "Composer" {
+                // Old Composer exports use session.chooseHarness and session.freehandSettings
+                // to bypass HarnessLabel and draw a second row. Keep both inputs on the region.
+                data["harnessChoices"] = json!(chat.harness_choices());
+                data["freehand"] = if chat.local_session()
+                    && chat.supports(char_freehand::ID)
+                    && self.freehand_dir().is_some()
+                {
+                    json!({"connected": self.freehand_ready, "billing": if self.freehand_api {
+                        "API credits"
+                    } else {
+                        "ChatGPT plan"
+                    }})
+                } else {
+                    Value::Null
+                };
                 data["copiedPath"] = json!(self.copied_path);
                 data["worktree"]=json!(chat.worktree.as_ref().and_then(|p|{
                     let setup=&current?.session.setup;

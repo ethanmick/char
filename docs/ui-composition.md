@@ -143,6 +143,13 @@ passes the updated `options` and `help` to `Inherited`. Disabling
 `local.freehand` in the UI profile removes both contributions and leaves
 the runtime harness installed.
 
+Older Composer exports inherit these controls through `HarnessLabel` and
+`composer.below`. The Composer region now provides `harnessChoices` and
+`freehand` (local connection and billing status) through `useRegion()`.
+Custom views reading `session.chooseHarness`, `session.freehandSettings`,
+`session.connected` or `session.billing` should use those region fields
+instead. The old optional fields are no longer populated.
+
 ### Regions and native controls
 
 Each region has a separate retained React tree, worker and callback generation.

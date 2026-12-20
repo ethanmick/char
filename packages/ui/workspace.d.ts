@@ -20,10 +20,13 @@ declare module "@char/ui" {
     title: string;
     harness: string;
     harnessId?: string;
+    /** @deprecated Use the Composer region's harnessChoices. */
     chooseHarness?: boolean;
-    harnessChoices?: [string, string][];
+    /** @deprecated Use the Composer region's freehand status. */
     freehandSettings?: boolean;
+    /** @deprecated Use freehand.connected on the Composer region. */
     connected?: boolean;
+    /** @deprecated Use freehand.billing on the Composer region. */
     billing?: string;
     archived: boolean;
     activity: string;
@@ -51,6 +54,8 @@ declare module "@char/ui" {
     isolated: boolean;
     retained: boolean;
     copiedPath: boolean;
+    harnessChoices?: [string, string][];
+    freehand?: null | { connected: boolean; billing: "ChatGPT plan" | "API credits" };
     worktree: null | {
       base: string;
       current: string;

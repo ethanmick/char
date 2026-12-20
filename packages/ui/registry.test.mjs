@@ -83,27 +83,24 @@ const composer = readFileSync("../../plugins/workspaces/chat/src/Composer.tsx", 
 const freehandSource = file => readFileSync("../../plugins/harnesses/freehand/ui/" + file, "utf8");
 const freehand = JSON.parse(freehandSource("plugin.json"));
 freehand.modules = Object.fromEntries(freehand.contributes.map(({entry}) => [entry, freehandSource(entry)]));
-const current = {
-  harnessId:"local.freehand#harness", harness:"Freehand", freehandSettings:true,
-  billing:"ChatGPT plan", connected:true,
-};
-function controls(session, plugins) {
+const current = {harnessId:"local.freehand#harness", harness:"Freehand"};
+const plan = {billing:"ChatGPT plan", connected:true};
+function controls(harnessChoices, plugins, status = plan) {
   const render = context.Char.mount({
     region:"Composer", entry:"Composer.tsx", modules:{"Composer.tsx":composer}, plugins,
   }, "Region");
-  const ops = render({state:"ready", width:720, folder:"Sample", session});
+  const ops = render({state:"ready", width:720, folder:"Sample", session:current, harnessChoices, freehand:status});
   return {
     row:ops.some(op => op.control === "freehand-settings"),
     menu:plain(ops.find(op => op.control === "harness")?.options ?? []),
   };
 }
 const choices = [["org.sample#harness","Sample"], [current.harnessId,current.harness]];
-const draft = {...current, chooseHarness:true, harnessChoices:choices};
-assert.deepEqual(controls(draft, []), {row:false, menu:choices});
-assert.deepEqual(controls({...draft, freehandSettings:false}, [freehand]), {row:false, menu:choices});
-assert.deepEqual(controls(current, [freehand]), {
+assert.deepEqual(controls(choices, []), {row:false, menu:choices});
+assert.deepEqual(controls(choices, [freehand], null), {row:false, menu:choices});
+assert.deepEqual(controls([], [freehand]), {
   row:true, menu:[["settings","Freehand settings…"],["usage","Manage usage…"]],
 });
-assert.deepEqual(controls({...current, billing:"API credits"}, [freehand]), {
+assert.deepEqual(controls([], [freehand], {...plan, billing:"API credits"}), {
   row:true, menu:[["settings","Freehand settings…"]],
 });

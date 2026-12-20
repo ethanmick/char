@@ -161,3 +161,45 @@ fn freehand_settings_follow_composer_placements_independently_of_the_harness_pic
         && e["label"] == "Harness: Freehand"
         && e["help"] == "Choose a harness"));
 }
+
+#[test]
+fn exported_composer_keeps_only_the_contributed_freehand_row() {
+    let profile = tempfile::tempdir().unwrap();
+    let home = profile.path();
+    fs::write(
+        home.join("config.json"),
+        json!({"default_harness":"local.freehand#harness","embedded":true}).to_string(),
+    )
+    .unwrap();
+    fs::create_dir(home.join("ui")).unwrap();
+    // Before the plugin owned this row, ui init Composer exported both the
+    // inline condition and a slot below it. Keep the user's editor override.
+    fs::write(
+        home.join("ui/Composer.tsx"),
+        r#"
+      import {Composer, HarnessLabel, MessageEditor, Row, Text, Slot, useRegion} from "@char/ui";
+      export default function CustomComposer() {
+        const {session} = useRegion();
+        if (!session) return null;
+        return <>
+          <Composer>
+            <MessageEditor placeholder="Custom draft" />
+            {session.chooseHarness ? <Text>Legacy picker</Text> : <HarnessLabel />}
+          </Composer>
+          {session.harnessId === "local.freehand#harness" && session.freehandSettings && (
+            <Row control="freehand-info"><Text>Legacy settings</Text></Row>
+          )}
+          <Slot name="composer.below" session={session} />
+        </>;
+      }
+    "#,
+    )
+    .unwrap();
+    let ui = render(home, json!([]));
+    assert!(ui.iter().any(|e| e["key"] == "freehand-settings"));
+    assert!(
+        ui.iter()
+            .any(|e| e["key"] == "harness" && e["label"] == "Harness: Freehand")
+    );
+    assert!(ui.iter().all(|e| e["text"] != "Legacy settings"));
+}

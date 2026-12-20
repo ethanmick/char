@@ -5,13 +5,13 @@ export default function FreehandMenu({
   Inherited,
   ...props
 }: HarnessMenuProps & { Inherited: React.ComponentType<HarnessMenuProps> }) {
-  const { session } = useRegion();
+  const { session, freehand, harnessChoices } = useRegion();
   const active = session?.harnessId === "local.freehand#harness";
-  if (!session?.freehandSettings || !(active || session.chooseHarness)) return <Inherited {...props} />;
+  if (!freehand || (!active && !harnessChoices?.length)) return <Inherited {...props} />;
 
   const options = [...props.options];
   options.push(["settings", "Freehand settings…"]);
-  if (active && session.billing === "ChatGPT plan") options.push(["usage", "Manage usage…"]);
+  if (active && freehand.billing === "ChatGPT plan") options.push(["usage", "Manage usage…"]);
   return (
     <Inherited {...props} options={options} help={active ? "Freehand settings · GPT-6.3 Astra High" : props.help} />
   );
