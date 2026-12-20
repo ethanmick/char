@@ -43,6 +43,9 @@ pub struct Catalog {
     pub views: Vec<ViewSpec>,
     pub runtime: RuntimeId,
     pub default_harness: String,
+    /// Supports char.harness configuration before the first submission.
+    #[serde(default)]
+    pub can_choose_harness: bool,
     pub harnesses: std::collections::BTreeMap<String, Capabilities>,
     pub workspaces: Vec<Workspace>,
     pub sessions: Vec<Session>,
@@ -174,4 +177,18 @@ pub struct ViewBundle {
 pub fn view_digest(source: &str) -> String {
     use sha2::{Digest, Sha256};
     format!("{:x}", Sha256::digest(source.as_bytes()))
+}
+
+#[cfg(test)]
+mod harness_compatibility {
+    use super::*;
+    #[test]
+    fn old_catalog_does_not_offer_harness_switching() {
+        let runtime = Uuid::new_v4();
+        let json = format!(
+            r#"{{"runtime":"{runtime}","default_harness":"old","harnesses":{{}},"workspaces":[],"sessions":[]}}"#
+        );
+        let catalog: Catalog = serde_json::from_str(&json).unwrap();
+        assert!(!catalog.can_choose_harness);
+    }
 }

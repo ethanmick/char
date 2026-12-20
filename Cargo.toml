@@ -19,6 +19,7 @@ char-core = { path = "crates/core" }
 char-storage-sqlite = { path = "crates/storage-sqlite" }
 char-scripted = { path = "plugins/harnesses/scripted" }
 char-codex = { path = "plugins/harnesses/codex" }
+char-freehand = { path = "plugins/harnesses/freehand" }
 char-host = { path = "crates/host" }
 char-chat = { path = "plugins/workspaces/chat" }
 char-ui-rune = { path = "crates/ui-rune" }

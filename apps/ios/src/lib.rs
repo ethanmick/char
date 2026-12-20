@@ -137,7 +137,7 @@ impl Phone {
     pub fn recent(&self) -> &[Recent] {
         &self.saved.recent
     }
-    pub fn receive(&mut self, id: RuntimeId, token: Uuid, event: Event) -> bool {
+    pub fn receive(&mut self, id: RuntimeId, token: Uuid, mut event: Event) -> bool {
         if self.active.get(&id) != Some(&token) {
             return false;
         }
@@ -146,6 +146,17 @@ impl Phone {
         } else {
             None
         };
+        if let Event::CommandError(_, failure) = &mut event
+            && failure.site == "freehand.setup"
+        {
+            let host = self
+                .chat
+                .hosts
+                .iter()
+                .find(|h| h.id == id)
+                .map_or("the paired computer", |h| h.name.as_str());
+            failure.message = format!("Set up Freehand in Char on {host}, then send again.");
+        }
         self.views.observe(&mut self.chat, id, &event);
         self.disclosures.apply(&mut self.chat, event);
         if opened.is_some()

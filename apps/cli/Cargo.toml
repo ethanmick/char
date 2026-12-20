@@ -12,6 +12,7 @@ workspace = true
 scripted = ["char-host/scripted", "dep:char-scripted"]
 
 [dependencies]
+char-freehand.workspace = true
 char-client.workspace = true
 char-api.workspace = true
 char-scripted = { workspace = true, optional = true }

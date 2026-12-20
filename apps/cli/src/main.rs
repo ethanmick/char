@@ -21,6 +21,7 @@ use std::{
 const HELP: &str = "Enter sends or steers. Ctrl+C stops.\nCtrl+K opens commands over a draft.
 Use /list to find an existing conversation.
 
+/freehand [title] Start a new Freehand chat
 /new [title]      Create a session in this folder
 /worktree [base]  Isolate this new chat at HEAD or a branch
 /local            Use this folder for this new chat
@@ -532,6 +533,13 @@ impl App {
             }
             "/details" => return Ok(Action::Show(Panel::Text(self.details.clone()))),
             "/quit" => return Ok(Action::Quit),
+            "/freehand" => {
+                self.create(
+                    Some(char_freehand::ID),
+                    if arg.is_empty() { "New session" } else { arg },
+                )?;
+                return Ok(Action::Opened);
+            }
             "/new" => {
                 self.create(None, if arg.is_empty() { "New session" } else { arg })?;
                 return Ok(Action::Opened);
@@ -778,9 +786,11 @@ fn run() -> Result<ExitCode> {
         let mut value = || args.next().ok_or_else(usage);
         match arg.as_str() {
             "--help" | "-h" => {
-                println!("Char · Codex with ChatGPT
+                println!("Char · Codex and Freehand
 
 char [--home DIR] [--share | --attach | --host NAME] [--workspace PATH_OR_ID] [--session ID] [--details]
+char freehand login [new|ACCOUNT_ID] [--home DIR]
+char freehand accounts|logout|api-key [--home DIR]
 char serve [--home DIR] [--share]
 char bind --session ID --workspace ABSOLUTE_PATH [--home DIR]
 char bridge [--home DIR]
@@ -832,6 +842,44 @@ char workspaces [--host NAME]
                 "Couldn’t run the desktop command. Install Char.app in Applications and try again.",
                 format!("Execute {desktop}: {error}"),
             ));
+        }
+        ["freehand", action, extra @ ..]
+            if opts.host.is_none()
+                && !opts.attach
+                && (extra.is_empty() || (*action == "login" && extra.len() == 1)) =>
+        {
+            use char_freehand::{Mode, Settings, auth};
+            let dir = home.join("freehand");
+            match *action {
+                "login" => {
+                    auth::login(
+                        &dir,
+                        &std::sync::atomic::AtomicBool::new(false),
+                        extra.first().copied(),
+                    )?;
+                    Settings::set_mode(&dir, Mode::ChatGPT)?;
+                    println!(
+                        "Using ChatGPT plan. Manage usage at https://chatgpt.com/settings/usage"
+                    );
+                }
+                "accounts" => {
+                    for (id, label) in auth::account(&dir)?.choices {
+                        println!("{id}  {label}");
+                    }
+                }
+                "logout" => auth::sign_out(&dir)?,
+                "api-key" if !io::stdin().is_terminal() => {
+                    let mut key = String::new();
+                    io::stdin().read_line(&mut key).map_err(io_failure)?;
+                    if key.trim().is_empty() {
+                        return Err(usage());
+                    }
+                    auth::set_key(&dir, &key)?;
+                    Settings::set_mode(&dir, Mode::Api)?;
+                    println!("Using OpenAI API credits.");
+                }
+                _ => return Err(usage()),
+            }
         }
         ["serve"] if opts.host.is_none() && !opts.attach => char_host::serve(&home, opts.share)?,
         ["bind"] if opts.host.is_none() && !opts.attach && !opts.share => {

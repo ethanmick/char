@@ -109,6 +109,43 @@ fn item(row: &Row<'_>) -> rusqlite::Result<Item> {
     })
 }
 
+// Preserve paired start/finish events. An unmatched start has no worker
+// left to publish its outcome once a run is interrupted.
+fn interrupt_tools(tx: &rusqlite::Transaction<'_>, id: SessionId) -> rusqlite::Result<()> {
+    let mut stmt = tx.prepare(
+        "SELECT id, tool FROM items WHERE session=?1
+        AND turn=(SELECT run_id FROM sessions WHERE id=?1) AND tool IS NOT NULL ORDER BY id DESC",
+    )?;
+    let mut ended = std::collections::HashSet::new();
+    let mut rows = stmt.query([id])?;
+    while let Some(row) = rows.next()? {
+        let item_id: i64 = row.get(0)?;
+        let mut tool: char_api::ToolActivity = serde_json::from_str(&row.get::<_, String>(1)?)
+            .map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    1,
+                    rusqlite::types::Type::Text,
+                    Box::new(e),
+                )
+            })?;
+        if tool.phase != char_api::ToolPhase::Running {
+            ended.insert(tool.call_id);
+        } else if !tool.call_id.is_empty() && !ended.contains(&tool.call_id) {
+            // Without a call ID we cannot distinguish a completed start
+            // from an orphan. Leave historical events as reported.
+            tool.phase = char_api::ToolPhase::Interrupted;
+            tx.execute(
+                "UPDATE items SET tool=json_set(tool,'$.phase','interrupted'),body=?2 WHERE id=?1",
+                params![item_id, tool.summary()],
+            )?;
+            if tool.details.is_some() {
+                tx.execute("UPDATE tool_details SET payload=CAST(json_set(CAST(payload AS TEXT),'$.phase','interrupted') AS BLOB) WHERE item=?1",[item_id])?;
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Sqlite {
     pub fn open(path: &Path) -> Result<Self> {
         // Recover only after acquiring ownership. A second CLI must never interrupt the first.
@@ -173,6 +210,18 @@ impl Sqlite {
         if version < 6 {
             tx.execute_batch(include_str!("../migrations/006.sql"))
                 .map_err(database("sqlite.migrate.006"))?;
+        }
+        {
+            let mut active = tx
+                .prepare("SELECT id FROM sessions WHERE activity IN ('running','approval')")
+                .map_err(database("sqlite.active_runs"))?;
+            let ids = active
+                .query_map([], |row| row.get(0))
+                .map_err(database("sqlite.active_runs"))?;
+            for id in ids {
+                interrupt_tools(&tx, id.map_err(database("sqlite.active_runs"))?)
+                    .map_err(database("sqlite.recover_tools"))?;
+            }
         }
         tx.execute_batch("
             INSERT INTO items(session,kind,body,turn,created_ms,updated_ms)
@@ -321,6 +370,12 @@ impl Sqlite {
             )?;
         }
         match write {
+            Write::Harness(harness) => {
+                tx.execute(
+                    "UPDATE sessions SET harness=?2,setup_version=revision WHERE id=?1",
+                    params![id, harness],
+                )?;
+            }
             Write::Setup(_, preference) => {
                 tx.execute(
                     "UPDATE sessions SET setup_version=revision WHERE id=?1",
@@ -405,8 +460,11 @@ impl Sqlite {
                     add("assistant", text)?;
                 }
             }
-            Write::Checkpoint(_) => {}
+            Write::Checkpoint(_) | Write::Snapshot(_) => {}
             Write::Finish(_) | Write::Stop | Write::Failed { .. } => {
+                if matches!(write, Write::Stop | Write::Failed { .. }) {
+                    interrupt_tools(&tx, id)?;
+                }
                 let status = match write {
                     Write::Stop => {
                         add("status", "Stopped")?;
@@ -439,7 +497,16 @@ impl Sqlite {
                 )?;
             }
         }
-        if let Write::Checkpoint(archive) | Write::Finish(Some(archive)) = write {
+        if let Write::Snapshot(archive) = write {
+            tx.execute(
+                "DELETE FROM archives WHERE session=?1 AND format=?2",
+                params![id, archive.format],
+            )?;
+        }
+        if let Write::Checkpoint(archive)
+        | Write::Snapshot(archive)
+        | Write::Finish(Some(archive)) = write
+        {
             tx.execute(
                 "INSERT INTO archives(session,revision,format,data) VALUES (?1,?2,?3,?4)",
                 params![id, revision, archive.format, archive.bytes],
@@ -608,6 +675,56 @@ impl Storage for Sqlite {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stopping_preserves_unidentified_tool_events() -> Result<()> {
+        use char_api::{ToolAction, ToolActivity, ToolPhase};
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Sqlite::open(&dir.path().join("state.sqlite3"))?;
+        let id = db.create_in("test", "test", None)?.id;
+        db.write(
+            id,
+            Activity::Running,
+            Write::Begin {
+                input: &Input::Message("test".into()),
+                setup: &Default::default(),
+                receipt: None,
+                create: None,
+            },
+        )?;
+        for phase in [ToolPhase::Running, ToolPhase::Completed] {
+            let row = ToolActivity {
+                call_id: String::new(),
+                phase,
+                action: ToolAction::Command {
+                    command: "pwd".into(),
+                    read: true,
+                },
+                duration_ms: None,
+                exit_code: None,
+                description: None,
+                input: None,
+                details: None,
+                output: None,
+            };
+            db.write(
+                id,
+                Activity::Running,
+                Write::Tool {
+                    row: &row,
+                    full: None,
+                },
+            )?;
+        }
+        db.write(id, Activity::Idle, Write::Stop)?;
+        let phases: Vec<_> = db
+            .history(id, None, 10)?
+            .into_iter()
+            .filter_map(|i| i.info.tool.map(|t| t.phase))
+            .collect();
+        assert_eq!(phases, [ToolPhase::Running, ToolPhase::Completed]);
+        Ok(())
+    }
 
     #[test]
     fn closing_the_owner_releases_the_profile_with_a_duplicate_descriptor() -> Result<()> {

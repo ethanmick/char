@@ -83,6 +83,7 @@ fn config(home: &Path) -> Result<Config> {
 
 pub fn name(harness: &str) -> &'static str {
     match harness {
+        char_freehand::ID => "Freehand",
         char_codex::ID => "Codex",
         "local.scripted#harness" => "Scripted",
         _ => "Assistant",
@@ -141,6 +142,10 @@ fn open_profile(
     let customizing = instructions.is_some();
     if config.snapshot_through.is_none() {
         runtime.register(char_codex::Codex { instructions })?;
+        // The customization assistant requires its own injected instructions.
+        if !customizing {
+            runtime.register(char_freehand::Freehand(home.join("freehand")))?;
+        }
     }
     #[cfg(feature = "scripted")]
     runtime.register(char_scripted::Scripted)?;

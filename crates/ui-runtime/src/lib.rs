@@ -163,6 +163,7 @@ pub enum Command {
     Toggle,
     Find,
     CopyPath,
+    Harness,
     Configure,
     Prompt,
 }

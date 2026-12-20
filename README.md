@@ -42,6 +42,60 @@ Run `make help` in the repository root to list commands.
 | `make test-ui` | Run only the headless desktop tests |
 | `make release` | Build optimized binaries and, on macOS, a locally signed `target/Char.app` |
 
+### Freehand
+
+Start a new chat and choose **Freehand** from the Codex menu in the composer.
+Change the harness any time before sending the first message. Drafts and Git
+worktree choices stay in place. Existing chats keep their harness. Set
+`"default_harness": "local.freehand#harness"` in the runtime profile’s
+`config.json` before starting Char to use it for new chats by default.
+
+On iPhone, tap the harness name at the bottom of the composer to choose
+from the paired runtime’s available harnesses. The selection keeps your
+draft, folder and worktree options. Older runtimes and sessions that have
+started show only the current harness. Configure credentials and prompts
+on the computer running Char.
+
+On desktop, click **Connect ChatGPT** below the composer and **Continue with ChatGPT**.
+Authorize plan usage in the browser, return to Char and save. This is a
+[separate sign-in for Char](https://developers.openai.com/siwc/token-sharing-open-source).
+Char checks for GPT-6.3 Astra and requests High reasoning. Review plan limits in
+[Manage usage](https://chatgpt.com/settings/usage). To use OpenAI API credits,
+choose **API credits**, enter a key and save. Freehand never falls back to
+API billing. Return to the original billing method to resume an existing chat.
+
+Open **Freehand settings** in the harness menu to change the entire system
+prompt or restore the default. The next submission uses the saved prompt.
+`{transcript_path}` expands to the session’s editable file. There is no
+automatic discovery of project instructions, skills, or additional tools.
+
+**Bash runs with the runtime account’s full permissions.** Commands run in
+the selected workspace or worktree using foreground `bash -lc`. Each command
+defaults to 120 seconds. The model can specify `timeout_s` from 1 to 86,400.
+Stop interrupts inference or kills the foreground process group. Bash can
+access files outside the project. A worktree provides no security boundary.
+
+For a terminal session, use `char freehand login` on the runtime Mac, start
+`char`, then type `/freehand`. Use `char freehand logout` to disconnect.
+`char freehand api-key` reads one key from piped standard input and selects
+API billing. After signing out, choose a saved account or **Use another
+account** at your next login. In the CLI, use `char freehand login new`
+for a new account, or `char freehand accounts` and then
+`char freehand login ACCOUNT_ID` for an existing registration.
+Credentials live in the macOS login Keychain or an owner-only
+file on other Unix hosts. Configure each runtime on its own host.
+
+The [Rust plugin](plugins/harnesses/freehand) keeps its working files in
+`$CHAR_HOME/freehand/sessions/<id>/`. Bash can edit `$CHAR_CONTEXT`
+(`transcript.json`) to manage the next request. Char stores a separate
+checkpoint and timeline in SQLite. New tool results and corrections survive
+an edit. A rejected edit rolls back. Only a context overflow triggers a
+tool-free attempt to summarize older items. Full command logs remain in
+`output/` when previews are shortened to 40,000 characters. Treat these
+files and the database as private. The prompt and tool are adapted from
+[Microsoft FreeHand](https://github.com/microsoft/FreeHand) under its
+[MIT license](plugins/harnesses/freehand/FreeHand-LICENSE).
+
 ### Desktop
 
 Run `make desktop`. With Xcode installed, run `make release` and then

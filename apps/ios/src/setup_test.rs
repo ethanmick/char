@@ -39,7 +39,7 @@ fn tap(rt: &mut Runtime<Window>, label: &str) {
 }
 
 #[test]
-fn live_worktree_control_through_phone_and_rpc() -> Result<()> {
+fn live_worktree_and_harness_controls_through_phone_and_rpc() -> Result<()> {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("host");
     let repo = tmp.path().join("repo");
@@ -172,6 +172,34 @@ fn live_worktree_control_through_phone_and_rpc() -> Result<()> {
         w.chat().edit("hello".into());
     });
     rt.frame(0.016);
+    tap(&mut rt, "Choose harness, Scripted");
+    tap(&mut rt, "Cancel");
+    tap(&mut rt, "Choose harness, Scripted");
+    tap(&mut rt, "Freehand");
+    until(&mut rt, |w| {
+        let chat = &w.phone.as_ref().unwrap().chat;
+        w.slot.tree.is_some()
+            && !chat.pending()
+            && chat.current().is_some_and(|c| c.harness == "Freehand")
+    });
+    let pending = desktop.catalog()?.sessions.remove(0);
+    assert_eq!(pending.harness, "local.freehand#harness");
+    assert!(!pending.setup.started);
+    assert!(!home.join("worktrees").exists());
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.label.as_deref() == Some("Base branch, feature"))
+    );
+    rt.update(|w, _| assert_eq!(w.input.text.as_str(), "hello"));
+    tap(&mut rt, "Choose harness, Freehand");
+    tap(&mut rt, "Scripted");
+    until(&mut rt, |w| {
+        let chat = &w.phone.as_ref().unwrap().chat;
+        w.slot.tree.is_some()
+            && !chat.pending()
+            && chat.current().is_some_and(|c| c.harness == "Scripted")
+    });
     tap(&mut rt, "Send");
     until(&mut rt, |w| {
         w.phone
@@ -184,7 +212,10 @@ fn live_worktree_control_through_phone_and_rpc() -> Result<()> {
             .setup
             .started
     });
+    assert!(rt.find("harness").is_none());
     let session = desktop.catalog()?.sessions.remove(0);
+    assert_eq!(session.id, pending.id);
+    assert_eq!(session.harness, char_scripted::ID);
     let path = session.workspace.unwrap();
     assert!(path.starts_with(home.canonicalize().unwrap().join("worktrees")));
     assert_eq!(fs::read_to_string(path.join("version")).unwrap(), "feature");

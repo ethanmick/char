@@ -35,6 +35,7 @@ pub struct Archive {
 }
 
 pub enum Write<'a> {
+    Harness(&'a str),
     Draft(&'a str),
     Setup(&'a Setup, Option<(&'a str, &'a str)>),
     Begin {
@@ -49,6 +50,7 @@ pub enum Write<'a> {
         full: Option<&'a char_api::ToolActivity>,
     },
     Delta(&'a str),
+    Snapshot(&'a Archive),
     Checkpoint(&'a Archive),
     Failed {
         message: &'a str,
@@ -107,6 +109,8 @@ pub enum Output {
     Approval(String),
     Tool(String),
     Activity(Box<char_api::ToolActivity>),
+    /// A complete, replaceable checkpoint. Supersedes prior snapshots of this format.
+    Snapshot(Archive),
     Checkpoint(Archive),
     Rejected(Failure),
     Failed(Failure),
@@ -115,6 +119,10 @@ pub enum Output {
 
 /// Each call must return promptly. A harness with blocking I/O owns its worker.
 pub trait Run: Send {
+    /// Reconcile inputs already recorded before a previous run was interrupted.
+    fn recover(&mut self, _storage: &dyn Storage, _id: SessionId) -> Result<()> {
+        Ok(())
+    }
     fn poll(&mut self) -> Output;
     fn accepts_steering(&self) -> bool {
         true
@@ -449,6 +457,12 @@ impl<S: Storage> Runtime<S> {
                         .store
                         .write(id, Activity::Running, Write::Delta(&delta))?;
                     (rev, Change::Delta(delta))
+                }
+                Output::Snapshot(archive) => {
+                    let rev = self
+                        .store
+                        .write(id, Activity::Running, Write::Snapshot(&archive))?;
+                    (rev, Change::Checkpoint)
                 }
                 Output::Checkpoint(archive) => {
                     let rev =

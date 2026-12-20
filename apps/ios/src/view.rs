@@ -1,5 +1,8 @@
 //! Rune navigation and touch presentation only.
-use char_api::{Activity, Result, client::RuntimeId};
+use char_api::{
+    Activity, Result,
+    client::{RuntimeId, SessionRef},
+};
 use char_chat::{Chat, Event, ThreadDisplay};
 use char_ios::{Connection, Phone, setup::Slot};
 use char_ui_rune::shared::*;
@@ -22,6 +25,10 @@ enum Screen {
     Manage,
     Forget(RuntimeId),
 }
+enum Picker {
+    Branch(u64, u32, String),
+    Harness(SessionRef, i64),
+}
 #[derive(Default)]
 struct Window {
     phone: Option<Phone>,
@@ -36,7 +43,7 @@ struct Window {
     copied: Option<i64>,
     opening: bool,
     slot: Slot,
-    picker: Option<(u64, u32, String)>,
+    picker: Option<Picker>,
     query: TextEdit,
 }
 impl Conversation for Window {
@@ -112,7 +119,15 @@ impl Window {
                             }
                         });
                     });
-                    if w.slot.generation() != generation && w.picker.take().is_some() {
+                    let stale = match &w.picker {
+                        Some(Picker::Branch(..)) => w.slot.generation() != generation,
+                        Some(Picker::Harness(target, setup)) => {
+                            !can_pick(&phone.chat, *target, *setup)
+                        }
+                        None => false,
+                    };
+                    if stale {
+                        w.picker = None;
                         tx.blur();
                     }
                     if phone.chat.draft != w.input.text.as_str() {
@@ -467,10 +482,14 @@ fn conversation(w: &Window, phone: &Phone, t: &Theme, width: f32, typing: bool) 
     if !th.available {
         return page.child(label("Read-only chat", 15., 450., t.muted));
     }
-    if let Some((generation, id, title)) = &w.picker
-        && *generation == w.slot.generation()
-    {
-        return choices(w, chat, t, *generation, *id, title);
+    match &w.picker {
+        Some(Picker::Branch(generation, id, title)) if *generation == w.slot.generation() => {
+            return choices(w, chat, t, *generation, *id, title);
+        }
+        Some(Picker::Harness(target, setup)) if can_pick(chat, *target, *setup) => {
+            return harness_choices(chat, t, *target, *setup);
+        }
+        _ => (),
     }
     let input = text_input(&w.input, TextStyle::new(17., 400.).lh(23.))
         .key("input")
@@ -491,12 +510,41 @@ fn conversation(w: &Window, phone: &Phone, t: &Theme, width: f32, typing: bool) 
             w.chat().edit(text);
         })
         .on_submit(Window::send);
-    let mut controls = row().w_full().center_y().gap(6.).child(
-        label(&th.harness, 14., 510., t.muted)
-            .truncate()
-            .grow(1.)
-            .min_w(0.),
-    );
+    let mut controls = row().w_full().center_y().gap(6.);
+    if chat.can_choose_harness() && !w.slot.busy {
+        let (target, setup) = (th.id, th.session.guard.setup);
+        controls = controls
+            .child(
+                t.button("harness", format!("Choose harness, {}", th.harness))
+                    .h(44.)
+                    .px(10.)
+                    .min_w(0.)
+                    .shrink()
+                    .fill(t.soft)
+                    .child(icon(&TERMINAL, 16.).color(t.muted))
+                    .child(
+                        label(&th.harness, 14., 510., t.ink)
+                            .truncate()
+                            .min_w(0.)
+                            .shrink(),
+                    )
+                    .child(icon(&g::CHEVRON_DOWN, 14.).color(t.muted))
+                    .on_press(move |w: &mut Window, tx: &mut Tx| {
+                        if !w.slot.busy && can_pick(w.chat(), target, setup) {
+                            tx.blur();
+                            w.picker = Some(Picker::Harness(target, setup));
+                        }
+                    }),
+            )
+            .child(spacer());
+    } else {
+        controls = controls.child(
+            label(&th.harness, 14., 510., t.muted)
+                .truncate()
+                .grow(1.)
+                .min_w(0.),
+        );
+    }
     if typing {
         controls = controls.child(
             t.icon_button("hide-keyboard", "Hide keyboard", &g::CHEVRON_DOWN)
@@ -884,7 +932,7 @@ fn component(w: &Window, t: &Theme, node: &Node) -> El {
                 button = button.on_press(move |w: &mut Window, tx: &mut Tx| {
                     tx.blur();
                     w.query = TextEdit::default();
-                    w.picker = Some((generation, id, title.clone()));
+                    w.picker = Some(Picker::Branch(generation, id, title.clone()));
                 });
             }
             return button;
@@ -894,6 +942,81 @@ fn component(w: &Window, t: &Theme, node: &Node) -> El {
         view = view.child(component(w, t, child));
     }
     view
+}
+
+fn can_pick(chat: &Chat, target: SessionRef, setup: i64) -> bool {
+    chat.can_choose_harness()
+        && chat
+            .current()
+            .is_some_and(|c| c.id == target && c.session.guard.setup == setup)
+}
+
+fn harness_choices(chat: &Chat, t: &Theme, target: SessionRef, setup: i64) -> El {
+    let current = &chat.current().unwrap().session.harness;
+    let mut list = col()
+        .key("harness-choices")
+        .min_h(0.)
+        .grow(1.)
+        .scroll(ScrollSpec::default());
+    for (id, name) in chat.harness_choices() {
+        let selected = current == id;
+        let mut option = t
+            .button(
+                format!("harness-{id}"),
+                if selected {
+                    format!("{name}, selected")
+                } else {
+                    name.to_owned()
+                },
+            )
+            .h(48.)
+            .px(8.)
+            .w_full()
+            .child(icon(&TERMINAL, 16.).color(t.muted))
+            .child(label(name, 16., 510., t.ink).truncate().min_w(0.).grow(1.));
+        if selected {
+            option = option.child(icon(&g::CHECK, 18.).color(t.accent));
+        }
+        let value = id.to_owned();
+        list = list.child(option.on_press(move |w: &mut Window, tx: &mut Tx| {
+            w.picker = None;
+            tx.blur();
+            if !selected && can_pick(w.chat(), target, setup) {
+                w.chat().choose_harness(&value);
+            }
+        }));
+    }
+    col()
+        .grow(1.)
+        .min_h(0.)
+        .gap(10.)
+        .child(picker_header(t, "Harness"))
+        .child(
+            label(
+                "Choose before sending your first message. This chat keeps the harness you select.",
+                15.,
+                440.,
+                t.muted,
+            )
+            .wrap_anywhere(),
+        )
+        .child(list)
+}
+fn picker_header(t: &Theme, title: &str) -> El {
+    row()
+        .center_y()
+        .child(label(title, 21., 620., t.ink))
+        .child(spacer())
+        .child(
+            t.button("cancel-picker", "Cancel")
+                .h(44.)
+                .px(8.)
+                .child(label("Cancel", 16., 540., t.accent))
+                .on_press(|w: &mut Window, tx: &mut Tx| {
+                    w.picker = None;
+                    tx.blur();
+                }),
+        )
 }
 
 fn choices(w: &Window, chat: &Chat, t: &Theme, generation: u64, id: u32, title: &str) -> El {
@@ -967,20 +1090,7 @@ fn choices(w: &Window, chat: &Chat, t: &Theme, generation: u64, id: u32, title: 
         .grow(1.)
         .min_h(0.)
         .gap(10.)
-        .child(
-            row()
-                .center_y()
-                .child(label(title, 21., 620., t.ink))
-                .child(spacer())
-                .child(
-                    t.button("cancel-picker", "Cancel")
-                        .child(label("Cancel", 16., 540., t.accent))
-                        .on_press(|w: &mut Window, tx: &mut Tx| {
-                            w.picker = None;
-                            tx.blur();
-                        }),
-                ),
-        )
+        .child(picker_header(t, title))
         .child(search)
         .child(list)
 }

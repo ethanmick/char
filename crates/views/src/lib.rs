@@ -1,5 +1,9 @@
 pub const SDK: &str = include_str!(concat!(env!("OUT_DIR"), "/react.js"));
-pub const NOTICES: &str = include_str!(concat!(env!("OUT_DIR"), "/notices.txt"));
+pub const NOTICES: &str = concat!(
+    include_str!(concat!(env!("OUT_DIR"), "/notices.txt")),
+    "\nFreeHand prompt and Bash tool, adapted for Char\n",
+    include_str!("../../../plugins/harnesses/freehand/FreeHand-LICENSE")
+);
 
 use rquickjs::{Context, Function, Runtime};
 use serde::Deserialize;

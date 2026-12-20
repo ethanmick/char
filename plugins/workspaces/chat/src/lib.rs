@@ -20,6 +20,15 @@ pub struct Host {
     pub online: bool,
     pub error: Option<Failure>,
     harnesses: HashSet<String>,
+    can_choose_harness: bool,
+}
+fn harness_name(id: &str) -> &str {
+    match id {
+        "local.scripted#harness" => "Scripted",
+        "local.freehand#harness" => "Freehand",
+        "local.codex#harness" => "Codex",
+        other => other,
+    }
 }
 impl Host {
     /// Keep the shortest path suffix that distinguishes this checkout on this host.
@@ -28,12 +37,7 @@ impl Host {
     }
 
     fn thread(&self, session: Session) -> Thread {
-        let harness = match session.harness.as_str() {
-            "local.scripted#harness" => "Scripted",
-            "local.codex#harness" => "Codex",
-            other => other,
-        }
-        .to_string();
+        let harness = harness_name(&session.harness).to_owned();
         Thread {
             id: SessionRef {
                 runtime: self.id,
@@ -185,6 +189,7 @@ impl Chat {
             error: None,
             workspaces: vec![],
             harnesses: HashSet::new(),
+            can_choose_harness: false,
         });
         self.routes
             .get_or_insert_with(Routes::default)
@@ -254,6 +259,7 @@ impl Chat {
                 error: None,
                 workspaces: vec![],
                 harnesses: HashSet::new(),
+                can_choose_harness: false,
             })
             .collect();
         Self {
@@ -586,6 +592,51 @@ impl Chat {
         }
         self.pending.get(&id)?.progress
     }
+    pub fn local_session(&self) -> bool {
+        self.routes
+            .as_ref()
+            .is_some_and(|r| self.selected.is_some_and(|s| s.runtime == r.local))
+    }
+    pub fn supports(&self, id: &str) -> bool {
+        self.host().is_some_and(|h| h.harnesses.contains(id))
+    }
+    pub fn can_choose_harness(&self) -> bool {
+        self.ready()
+            && self
+                .host()
+                .is_some_and(|h| h.can_choose_harness && h.harnesses.len() > 1)
+            && self
+                .current()
+                .is_some_and(|c| !c.session.setup.started && !c.session.setup.archived && !c.busy())
+    }
+    pub fn harness_choices(&self) -> Vec<(&str, &str)> {
+        if !self.can_choose_harness() {
+            return Vec::new();
+        }
+        let mut choices: Vec<_> = self
+            .host()
+            .unwrap()
+            .harnesses
+            .iter()
+            .map(|id| (id.as_str(), harness_name(id)))
+            .collect();
+        choices.sort_unstable_by_key(|(id, name)| (*name, *id));
+        choices
+    }
+    pub fn choose_harness(&mut self, value: &str) {
+        if self.can_choose_harness()
+            && self.supports(value)
+            && self
+                .current()
+                .is_some_and(|c| !c.session.setup.started && c.session.harness != value)
+        {
+            self.dismiss();
+            self.control(Command::Configure {
+                plugin: "char.harness".into(),
+                value: value.into(),
+            });
+        }
+    }
     pub fn configure(&mut self, value: String) {
         if let Some(picker) = &self.worktree {
             let plugin = picker.plugin.clone();
@@ -735,6 +786,7 @@ impl Chat {
                     h.online = true;
                     h.error = None;
                     h.workspaces = c.workspaces;
+                    h.can_choose_harness = c.can_choose_harness;
                     h.harnesses = c.harnesses.into_keys().collect();
                     self.threads.retain(|t| t.id.runtime != runtime);
                     self.threads
@@ -987,6 +1039,7 @@ mod tests {
             online: true,
             error: None,
             harnesses: HashSet::new(),
+            can_choose_harness: false,
             workspaces: [
                 "/a/very/long/work/src/char",
                 "/a/very/long/personal/src/char",

@@ -28,6 +28,7 @@ fn window(session: Session) -> Window {
         views: vec![],
         runtime,
         default_harness: session.harness.clone(),
+        can_choose_harness: false,
         harnesses: [(
             session.harness.clone(),
             char_api::Capabilities {
@@ -297,6 +298,7 @@ fn reopening_a_bound_pane_resets_disclosures_when_previews_replace_details() {
         runtime,
         views: vec![],
         default_harness: session.harness.clone(),
+        can_choose_harness: false,
         harnesses: Default::default(),
         workspaces: vec![],
         sessions: vec![session.clone()],
@@ -389,6 +391,7 @@ fn picker_window() -> (Window, char_chat::Driver) {
         views: vec![],
         runtime,
         default_harness: "test".into(),
+        can_choose_harness: false,
         harnesses: Default::default(),
         workspaces: vec![char_api::client::Workspace {
             id: char_api::client::WorkspaceRef {

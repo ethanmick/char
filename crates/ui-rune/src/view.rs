@@ -181,6 +181,9 @@ pub(super) fn editable(w: &Window) -> bool {
 pub fn render(w: &Window, cx: &mut Cx<Window>) -> El {
     let t = &Theme::new(cx.system_dark());
     let (width, height) = cx.window_size();
+    if let Some(panel) = &w.settings {
+        return panel.render(t, width, height);
+    }
     if !w.chat.connected() {
         let busy = w.can_separate();
         let title = if w.customizing {

@@ -185,6 +185,8 @@ impl View {
                         "This harness is unavailable. Use /new to start a conversation.",
                         width,
                     ));
+                } else if session.harness == char_freehand::ID {
+                    lines.extend(wrap("Freehand · GPT-6.3 Astra · High\n\nBash runs without a sandbox or approval prompts. Connect your ChatGPT plan with char freehand login on the runtime host.",width));
                 } else if name(&session.harness) == "Codex" {
                     let cwd = session.project().unwrap_or_else(|| Path::new("."));
                     if session
