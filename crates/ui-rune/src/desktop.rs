@@ -224,7 +224,8 @@ impl Window {
             self.find_on_open = false;
         }
         if opened {
-            self.close_picker();
+            // An accepted folder choice closes the picker at dispatch. A picker
+            // still open here belongs to a newer interaction.
             if !keep_search {
                 self.drawer = false;
             }
@@ -240,6 +241,10 @@ impl Window {
                 .sync(&self.chat, &self.search.text, catalog, changed);
         }
         if opened || sent || configured || (was_working && self.chat.progress().is_none()) {
+            tx.scroll_to_bottom("timeline");
+            if self.picker.is_some() {
+                return true;
+            }
             if keep_search {
                 tx.focus("search", false);
             } else if self
@@ -255,7 +260,6 @@ impl Window {
             } else {
                 tx.focus("input", false);
             }
-            tx.scroll_to_bottom("timeline");
         }
         true
     }
@@ -266,14 +270,13 @@ impl Window {
 
     fn new_chat(&mut self, tx: &mut Tx) {
         self.find_on_open = false;
-        self.close_picker();
         if let Some(id) = self.chat.selected
             && self.chat.online()
             && !self.chat.folder.as_os_str().is_empty()
         {
-            self.chat.start_in(id.runtime, self.chat.folder.clone());
-            tx.focus("input", false);
-        } else {
+            let result = self.chat.try_start_in(id.runtime, self.chat.folder.clone());
+            self.finish_folder_choice(result, tx);
+        } else if self.picker.is_none() {
             self.folder(tx);
         }
     }

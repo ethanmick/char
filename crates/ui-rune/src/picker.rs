@@ -9,6 +9,11 @@ use rune_kit_core::glyphs as g;
 
 pub(super) enum Picker {
     Runtimes,
+    Rejected {
+        previous: Box<Picker>,
+        error: Failure,
+        details: bool,
+    },
     Folders(RuntimeId),
     Browse {
         runtime: RuntimeId,
@@ -35,6 +40,16 @@ impl Window {
             self.dismiss_picker(tx);
             return;
         }
+        // Retrying via the popover replaces the previous New chat busy notice.
+        if self
+            .chat
+            .global
+            .as_ref()
+            .is_some_and(|e| e.site == "chat.open.busy")
+        {
+            self.chat.global = None;
+            self.details = false;
+        }
         self.drawer = false;
         self.find_on_open = false;
         self.picker = Some(match self.chat.host().filter(|h| h.online) {
@@ -42,6 +57,32 @@ impl Window {
             None => Picker::Runtimes,
         });
         tx.instant();
+    }
+
+    pub(super) fn finish_folder_choice(&mut self, result: Result<()>, tx: &mut Tx) {
+        match result {
+            Ok(()) => {
+                self.chat.global = None;
+                self.dismiss_picker(tx);
+            }
+            Err(error) => match self.picker.take() {
+                None => {
+                    self.details = false;
+                    self.chat.global = Some(error);
+                }
+                Some(previous) => {
+                    self.picker = Some(Picker::Rejected {
+                        previous: match previous {
+                            Picker::Rejected { previous, .. } => previous,
+                            picker => Box::new(picker),
+                        },
+                        error,
+                        details: false,
+                    });
+                    tx.focus("back-choice", false);
+                }
+            },
+        }
     }
 
     pub(super) fn browse_complete(&mut self, failed: bool) {
@@ -141,6 +182,38 @@ impl Picker {
             panel.absolute((width - 308.) / 2., (height - 346.) / 2.)
         };
         let runtime = match self {
+            Self::Rejected { error, details, .. } => {
+                let back = t
+                    .button("back-choice", "Back to folder selection")
+                    .w_full()
+                    .px(6.)
+                    .child(icon(&g::CHEVRON_LEFT, 15.).color(t.muted))
+                    .child(title("Back to folders", t))
+                    .on_press(|w: &mut Window| {
+                        if let Some(Self::Rejected { previous, .. }) = w.picker.take() {
+                            w.picker = Some(*previous);
+                        }
+                    });
+                return panel.child(back).child(
+                    col()
+                        .key("choice-error")
+                        .shrink()
+                        .min_h(0.)
+                        .scroll(ScrollSpec::default())
+                        .child(scoped_failure(
+                            Some(error),
+                            *details,
+                            t,
+                            |w: &mut Window, _| {
+                                if let Some(Self::Rejected { details, .. }) = &mut w.picker {
+                                    *details = !*details;
+                                }
+                            },
+                            None,
+                            "choice",
+                        )),
+                );
+            }
             Self::Runtimes => None,
             Self::Folders(id) | Self::Browse { runtime: id, .. } => {
                 w.chat.hosts.iter().find(|h| h.id == *id && h.online)
@@ -246,9 +319,9 @@ impl Picker {
                     .px(9.)
                     .child(icon(&g::FOLDER, 16.).color(t.muted))
                     .child(label(name, 13., 460., t.ink).grow(1.).min_w(0.).truncate())
-                    .on_press(move |w: &mut Window| {
-                        w.close_picker();
-                        w.chat.create(target);
+                    .on_press(move |w: &mut Window, tx: &mut Tx| {
+                        let result = w.chat.try_create(target);
+                        w.finish_folder_choice(result, tx);
                     });
                 if current {
                     entry = entry.child(icon(&g::CHECK, 16.).color(t.ink));
@@ -380,9 +453,9 @@ impl Picker {
                         .w_full()
                         .fill(t.ink)
                         .child(label("Use this folder", 13., 540., t.paper))
-                        .on_press(move |w: &mut Window| {
-                            w.close_picker();
-                            w.chat.start_in(id, selected.clone());
+                        .on_press(move |w: &mut Window, tx: &mut Tx| {
+                            let result = w.chat.try_start_in(id, selected.clone());
+                            w.finish_folder_choice(result, tx);
                         }),
                 );
         } else {

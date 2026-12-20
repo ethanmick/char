@@ -361,3 +361,150 @@ fn draft_receipts_preserve_the_workspace_projection_until_the_public_title_chang
         assert_eq!(w.view_revision.get(), initial + 1);
     });
 }
+
+// Leave the driver unstarted so requests remain in flight until the test
+// explicitly delivers a reply.
+fn picker_window() -> (Window, char_chat::Driver) {
+    use char_client::directory::{Connector, Host};
+    struct Unstarted;
+    impl Connector for Unstarted {
+        fn connect(&self, _: &Host) -> Result<char_client::Client> {
+            unreachable!()
+        }
+    }
+    let mut w = window(session_data("Draft"));
+    let runtime = char_api::client::Uuid::new_v4();
+    let driver = w.chat.add_host(
+        Host {
+            name: "Mini".into(),
+            runtime,
+            connector: "test".into(),
+            destination: String::new(),
+            executable: String::new(),
+            profile: None,
+        },
+        std::sync::Arc::new(Unstarted),
+    );
+    w.chat.apply(Event::Connected(Catalog {
+        views: vec![],
+        runtime,
+        default_harness: "test".into(),
+        harnesses: Default::default(),
+        workspaces: vec![char_api::client::Workspace {
+            id: char_api::client::WorkspaceRef {
+                runtime,
+                workspace: char_api::client::Uuid::new_v4(),
+            },
+            path: "/project".into(),
+        }],
+        sessions: vec![session_data("Remote chat")],
+    }));
+    w.chat.selected = Some(w.chat.threads.last().unwrap().id);
+    w.chat.folder = "/project".into();
+    (w, driver)
+}
+
+#[test]
+fn busy_new_chat_and_saved_folder_can_be_retried() {
+    let (w, _driver) = picker_window();
+    let mut rt = Runtime::new(w, view::render, (1100., 760.), Env::new(true, 1.));
+    rt.update(|w, tx| {
+        w.new_chat(tx);
+        assert!(w.chat.loading());
+        w.new_chat(tx);
+        assert_eq!(w.chat.error().unwrap().site, "chat.open.busy");
+        w.folder(tx);
+        assert!(w.chat.error().is_none());
+    });
+    rt.frame(0.);
+    rt.click("workspace-0");
+    rt.frame(0.4);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.key.as_deref() == Some("details-choice"))
+    );
+    rt.update(|w, tx| {
+        let id = w.chat.selected.unwrap();
+        let s = w.chat.current().unwrap().session.clone();
+        w.receive(
+            Event::Open(
+                id,
+                char_api::client::Snapshot {
+                    session: s,
+                    page: char_api::client::Page {
+                        items: vec![],
+                        older: false,
+                    },
+                    draft: String::new(),
+                    worktree: None,
+                },
+            ),
+            tx,
+        );
+        assert!(!w.chat.loading());
+        assert!(w.picker.is_some());
+    });
+    rt.frame(0.4);
+    rt.click("back-choice");
+    rt.frame(0.4);
+    rt.click("workspace-0");
+    rt.update(|w, _| {
+        assert!(w.picker.is_none());
+        assert!(w.chat.loading());
+    });
+}
+
+#[test]
+fn pending_command_preserves_browsed_directory_and_path_focus() {
+    let (mut w, _driver) = picker_window();
+    let id = w.chat.selected.unwrap();
+    w.chat.archive();
+    assert!(w.chat.pending());
+    w.picker = Some(picker::Picker::Browse {
+        runtime: id.runtime,
+        path: TextEdit::new("/remote".to_string()),
+        error: None,
+        details: false,
+    });
+    w.chat.browsing = Some((
+        id.runtime,
+        char_api::client::Folders {
+            path: "/remote".into(),
+            children: vec![],
+        },
+    ));
+    let mut rt = Runtime::new(w, view::render, (580., 440.), Env::new(true, 1.));
+    rt.frame(0.);
+    rt.click("choose");
+    rt.frame(0.4);
+    rt.click("back-choice");
+    rt.frame(0.4);
+    rt.click("remote-path");
+    rt.frame(0.1);
+    rt.update(|w, tx| {
+        let mut session = w.chat.current().unwrap().session.clone();
+        session.revision += 1;
+        w.receive(Event::Accepted(id, session.revision), tx);
+        w.receive(
+            Event::Changed(id.runtime, session, Some(Change::SetupChanged), None),
+            tx,
+        );
+        assert!(!w.chat.pending());
+        assert_eq!(
+            w.chat.browsing.as_ref().unwrap().1.path.to_str(),
+            Some("/remote")
+        );
+    });
+    rt.frame(0.1);
+    rt.update(|_, tx| assert_eq!(tx.focused(), Some("remote-path")));
+    rt.key(Key::Text("X".into()).into());
+    rt.frame(0.016);
+    rt.update(|w, _| {
+        let Some(picker::Picker::Browse { path, .. }) = &w.picker else {
+            panic!("lost picker")
+        };
+        assert!(path.text.as_str().contains('X'));
+        assert!(w.chat.draft.is_empty());
+    });
+}
