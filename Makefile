@@ -76,6 +76,13 @@ test-native-scroll: ## Replay typing and scrolling in a temporary Mac window
 	cargo build --locked --release -p char-desktop -p char-ui-rune --features scripted,rune/tooling
 	./scripts/check-transcript-scroll "$${CARGO_TARGET_DIR:-target}/release/char-desktop"
 
+.PHONY: test-linux
+test-linux: ## Build the CLI and test the server and shared crates without the GUI or Node
+	cargo build --locked -p char
+	cargo test --locked --workspace --all-features \
+		--exclude char-desktop --exclude char-ios --exclude char-ember \
+		--exclude 'char-ui-*' --exclude char-views
+
 test-ui: ## Run just the headless desktop tests
 	cargo test --locked -p char-desktop --features scripted --test ui --test contributions --test comparison --test conversation --test customize --test reload
 

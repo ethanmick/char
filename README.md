@@ -38,6 +38,7 @@ Run `make help` in the repository root to list commands.
 | `make remote` | Run the foreground server with SSH bridge access |
 | `make build` | Build the workspace without launching either app |
 | `make test` | Run all offline tests, including the headless UI tests |
+| `make test-linux` | Build the CLI and test the server and shared crates without Node or a GUI |
 | `make test-ui` | Run only the headless desktop tests |
 | `make release` | Build optimized binaries and, on macOS, a locally signed `target/Char.app` |
 
@@ -529,12 +530,27 @@ reports unresolved approvals for embedded runs. `/quit` exits immediately.
 
 ## Checks
 
+[GitHub Actions](.github/workflows/ci.yml) runs two jobs on pull requests and
+pushes to `main`. Both use Rust 1.99.0. Neither needs a Codex login.
+
+On Linux, check formatting and exercise the CLI and server.
+
 ```sh
-cargo build --workspace --locked
 cargo fmt --all --check
+make test-linux
+```
+
+On Apple silicon with Xcode and Node.js 24, build and test the full workspace.
+`make test` includes the scripted desktop tests and TypeScript SDK checks.
+The last step builds the iOS simulator app without launching it.
+
+```sh
+rustup target add aarch64-apple-ios-sim
+make build
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --locked
-cargo test --workspace --all-features --locked
+make test
+make ios-build
 ```
 
 - [Runtime and implementation order](docs/adr/0002-char-runtime/README.md)

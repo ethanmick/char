@@ -493,9 +493,10 @@ mod tests {
     #[test]
     fn open_list_tracks_background_work_and_preserves_drafts() -> Result<()> {
         let dir = tempfile::tempdir().unwrap();
+        // "slow" streams one chunk per tick. Leave room for disk I/O on CI.
         std::fs::write(
             dir.path().join("config.json"),
-            r#"{"default_harness":"local.scripted#harness"}"#,
+            r#"{"default_harness":"local.scripted#harness","tick_ms":10}"#,
         )
         .unwrap();
         let mut app = App::open(dir.path())?;
@@ -514,7 +515,8 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(list.render(&app)?.contains("First session  ·  Ready"));
+        let sessions = list.render(&app)?;
+        assert!(sessions.contains("First session  ·  Ready"), "{sessions}");
         view.input(&mut app, press(KeyCode::Enter))?;
         assert_eq!(view.draft, "draft 文");
         assert!(app.snapshot.page.items.is_empty());
