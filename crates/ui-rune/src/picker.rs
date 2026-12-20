@@ -22,6 +22,7 @@ pub(super) enum Picker {
 impl Window {
     pub(super) fn close_picker(&mut self) {
         self.picker = None;
+        self.picker_rect.set(None);
         self.choice_error = None;
         self.chat.close_browser();
     }
@@ -165,14 +166,7 @@ fn list(key: String, count: usize) -> El {
 }
 
 impl Picker {
-    pub(super) fn render(
-        &self,
-        w: &Window,
-        t: &Theme,
-        width: f32,
-        height: f32,
-        anchored: bool,
-    ) -> El {
+    pub(super) fn render(&self, w: &Window, t: &Theme, width: f32, height: f32) -> El {
         let panel = col()
             .key("folder-picker")
             .role("dialog")
@@ -187,8 +181,8 @@ impl Picker {
             .shadow(6., 22., Color::srgb(0x101010).alpha(0.18))
             .modal_tx(true, Window::dismiss_picker)
             .on_escape(Window::dismiss_picker);
-        let panel = if anchored {
-            panel.anchored_fit("folder", Side::Top, Align::Start, 6.)
+        let panel = if let Some(rect) = w.picker_rect.get() {
+            panel.anchored_rect_fit(rect, Side::Top, Align::Start, 6.)
         } else {
             panel.absolute((width - 308.) / 2., (height - 346.) / 2.)
         };

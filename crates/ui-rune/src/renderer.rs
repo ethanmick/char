@@ -26,7 +26,7 @@ pub(super) struct View {
     // Rune tracks presentation changes through cached ancestors. TreeStore retains
     // text separately so a rename is still a single SetText.
     nodes: HashMap<NodeId, Tracked<Component>>,
-    // Editors and their ancestors read live Window state.
+    // Editors, folder triggers and their ancestors read live Window state.
     live: HashSet<NodeId>,
     ranges: HashMap<NodeId, std::rc::Rc<Cell<(usize, usize)>>>,
     // Private titles are absent from the worker tree. Track them separately
@@ -166,6 +166,15 @@ impl View {
         let mut ops = Vec::with_capacity(batch.ops.len());
         let mut updates = Vec::new();
         let mut structural = batch.mount;
+        let folder = |kind: &Widget| {
+            matches!(
+                kind,
+                Widget::Pressable {
+                    command: Some(Command::Folder),
+                    ..
+                }
+            )
+        };
         for op in batch.ops {
             if let Op::Create { node, .. } | Op::Props { node, .. } = &op
                 && matches!(node.kind, Widget::Mount { .. })
@@ -189,11 +198,14 @@ impl View {
                         index,
                     });
                 }
-                Op::Move { parent, id, index } => ops.push(TreeOp::MoveChild {
-                    parent: NodeId(parent),
-                    child: NodeId(id),
-                    index,
-                }),
+                Op::Move { parent, id, index } => {
+                    structural |= self.tree.parent_of(NodeId(id)) != Some(NodeId(parent));
+                    ops.push(TreeOp::MoveChild {
+                        parent: NodeId(parent),
+                        child: NodeId(id),
+                        index,
+                    });
+                }
                 Op::Remove { id } => {
                     structural = true;
                     ops.push(TreeOp::Remove {
@@ -230,6 +242,7 @@ impl View {
                     {
                         return false;
                     }
+                    structural |= folder(&node.kind) != folder(&self.nodes[&id].kind);
                     if let Widget::Text { text, .. } = &node.kind {
                         ops.push(TreeOp::SetText {
                             id,
@@ -289,6 +302,10 @@ impl View {
                 match node.kind {
                     Widget::TextInput { .. }
                     | Widget::SearchInput
+                    | Widget::Pressable {
+                        command: Some(Command::Folder),
+                        ..
+                    }
                     | Widget::Mount { .. }
                     | Widget::Editor { .. }
                     | Widget::Conversation { .. }
@@ -1009,10 +1026,16 @@ fn cached(w: &Window, t: &Theme, side: &View, id: NodeId, selected: bool, width:
                     .help_when_truncated(name);
                 if matches!(command, Some(Command::Folder | Command::CopyPath)) {
                     let help = if *command == Some(Command::Folder) {
-                        w.visible.borrow_mut().insert("folder".into());
+                        let mut trigger = w.folder_trigger.borrow_mut();
+                        // Prefer the composer for keyboard opens. A click overrides
+                        // this default and owns the popover until it closes.
+                        if w.picker.is_none() && !disabled && (trigger.is_none() || key == "folder")
+                        {
+                            *trigger = Some(key.clone());
+                        }
                         button = button
                             .has_popup(rune::HasPopup::Dialog)
-                            .expanded(w.picker.is_some())
+                            .expanded(w.picker.is_some() && trigger.as_ref() == Some(&key))
                             .controls("folder-picker");
                         format!("{} · Choose folder  ⌘O", w.chat.folder.display())
                     } else {
@@ -1041,11 +1064,15 @@ fn cached(w: &Window, t: &Theme, side: &View, id: NodeId, selected: bool, width:
                             String::new()
                         };
                     let binding = w.pane(&pane).and_then(Window::binding);
+                    let trigger = (action == Command::Folder).then(|| key.clone());
                     button = button.on_press(move |w: &mut Window, tx: &mut Tx| {
                         if w.valid(region, generation)
                             && (region == "Sidebar"
                                 || binding == w.pane(&pane).and_then(Window::binding))
                         {
+                            if let Some(key) = &trigger {
+                                *w.folder_trigger.get_mut() = Some(key.clone());
+                            }
                             dispatch(w, tx, action, &target)
                         }
                     });

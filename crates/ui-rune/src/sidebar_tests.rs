@@ -608,3 +608,56 @@ fn failed_directory_click_shows_the_error_and_retries_the_requested_path() {
         );
     }
 }
+
+#[test]
+fn folder_popover_tracks_a_cached_custom_trigger_and_survives_its_removal() {
+    let mut w = window(session_data("Existing chat"));
+    w.sidebar.name = "Sidebar";
+    mount_sidebar(
+        &mut w,
+        [
+            Widget::Sidebar,
+            Widget::Box { direction: None },
+            Widget::Pressable {
+                command: Some(Command::Folder),
+                target: None,
+                label: Some("Choose folder".into()),
+                active: false,
+                disabled: false,
+            },
+            Widget::Text {
+                text: "Choose folder".into(),
+                target: None,
+                size: None,
+                weight: None,
+                color: None,
+            },
+        ],
+    );
+    let mut rt = Runtime::new(w, view::render, (1100., 760.), Env::new(true, 1.));
+    rt.frame(0.);
+    rt.click("Sidebar-3");
+    rt.frame(0.4);
+    let elements = rt.elements();
+    let trigger = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some("Sidebar-3"))
+        .unwrap();
+    let popup = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some("folder-picker"))
+        .unwrap();
+    assert_eq!(trigger.expanded, Some(true));
+    assert!((popup.rect[0] - trigger.rect[0]).abs() < 1.);
+    assert!((popup.rect[1] - trigger.rect[1] - trigger.rect[3] - 6.).abs() < 1.);
+    let before = popup.rect;
+    rt.update(|w, _| mount_sidebar(w, [Widget::Sidebar, Widget::SearchInput]));
+    rt.frame(0.4);
+    rt.frame(0.4);
+    let popup = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("folder-picker"))
+        .unwrap();
+    assert_eq!(popup.rect, before);
+}
