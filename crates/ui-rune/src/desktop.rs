@@ -45,7 +45,6 @@ pub struct Window {
     input: TextEdit,
     search: TextEdit,
     find_on_open: bool,
-    focus_on_mount: bool,
     last_editor: Option<String>,
     sidebar: renderer::Sidebar,
     ui_dir: Option<std::path::PathBuf>,
@@ -184,14 +183,6 @@ impl Window {
         // A late Open must not undo a newer Find shortcut or swallow its text.
         let keep_search = opened && std::mem::take(&mut self.find_on_open);
         if opened {
-            // The archive progress view replaces the editor. Its worker can
-            // still be mounting the new composer when Open requests focus.
-            self.focus_on_mount = !keep_search
-                && view::editable(self)
-                && self
-                    .regions
-                    .get("Composer")
-                    .is_some_and(|v| !v.has_editor());
             self.chat.close_browser();
             self.choosing = false;
             if !keep_search {
@@ -216,20 +207,21 @@ impl Window {
             );
         }
         if opened || sent || configured || (was_working && self.chat.progress().is_none()) {
-            tx.focus(
-                if keep_search {
-                    "search"
-                } else if self
-                    .chat
-                    .current()
-                    .is_some_and(|t| t.session.setup.archived)
-                {
-                    "restore"
-                } else {
-                    "input"
-                },
-                false,
-            );
+            if keep_search {
+                tx.focus("search", false);
+            } else if self
+                .chat
+                .current()
+                .is_some_and(|t| t.session.setup.archived)
+            {
+                tx.focus("restore", false);
+            } else if opened && view::editable(self) {
+                // Archive progress temporarily unmounts the editor. Rune cancels
+                // this request on any newer click, key press or focus request.
+                tx.focus_when_shown("input", false);
+            } else {
+                tx.focus("input", false);
+            }
             tx.scroll_to_bottom("timeline");
         }
     }

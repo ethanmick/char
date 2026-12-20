@@ -373,29 +373,83 @@ fn moved_project_after_archive_leaves_the_workspace_chooser_usable() -> Result<(
 
 #[test]
 fn committed_archive_keeps_a_cleanup_warning_visible_in_the_new_chat() -> Result<()> {
+    for open_fails in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let mut client = Client::open(home.path(), home.path())?;
+        let id = client.chat.selected.unwrap();
+        client.chat.edit("Archive me".into());
+        client.chat.send();
+        client.until(|c| !c.pending() && !c.current().unwrap().busy());
+        client.chat.archive();
+        while client.chat.selected == Some(id) {
+            let mut event = client.events.recv_timeout(Duration::from_secs(3)).unwrap();
+            if let Event::Changed(_, session, change, _) = &mut event
+                && session.setup.archived
+            {
+                *change = Some(char_api::Change::CleanupFailed(char_api::Failure::new(
+                    "test.cleanup",
+                    "Cleanup failed.",
+                    "fixture",
+                )));
+            }
+            if open_fails && matches!(event, Event::Open(..)) {
+                event = Event::OpenError(
+                    id.runtime,
+                    char_api::Failure::new("host.workspace", "Choose a folder.", "fixture"),
+                );
+            }
+            client.chat.apply(event);
+        }
+        if open_fails {
+            assert_eq!(client.chat.error().unwrap().site, "host.workspace");
+            client.chat.dismiss();
+        }
+        assert_eq!(client.chat.error().unwrap().site, "test.cleanup");
+        client.chat.dismiss();
+        assert!(client.chat.error().is_none());
+        client.close();
+    }
+    Ok(())
+}
+
+#[test]
+fn failed_navigation_from_an_archived_chat_keeps_the_selection() -> Result<()> {
     let home = tempfile::tempdir().unwrap();
     let mut client = Client::open(home.path(), home.path())?;
     let id = client.chat.selected.unwrap();
-    client.chat.edit("Archive me".into());
+    client.chat.edit("Still readable".into());
     client.chat.send();
     client.until(|c| !c.pending() && !c.current().unwrap().busy());
     client.chat.archive();
-    while client.chat.selected == Some(id) {
-        let mut event = client.events.recv_timeout(Duration::from_secs(3)).unwrap();
-        if let Event::Changed(_, session, change, _) = &mut event
-            && session.setup.archived
-        {
-            *change = Some(char_api::Change::CleanupFailed(char_api::Failure::new(
-                "test.cleanup",
-                "Cleanup failed.",
-                "fixture",
-            )));
-        }
-        client.chat.apply(event);
+    client.until(|c| c.selected != Some(id));
+    client.chat.select(id);
+    client.until(|c| c.selected == Some(id));
+    assert!(client.chat.current().unwrap().session.setup.archived);
+    let items = client.chat.items.clone();
+    client.chat.new_chat(home.path().join("missing"));
+    while client.chat.error().is_none() {
+        client
+            .chat
+            .apply(client.events.recv_timeout(Duration::from_secs(3)).unwrap());
     }
-    assert_eq!(client.chat.error().unwrap().site, "test.cleanup");
+    assert_eq!(client.chat.selected, Some(id));
+    assert_eq!(client.chat.items, items);
+    assert!(
+        !client
+            .chat
+            .error()
+            .unwrap()
+            .message
+            .contains("Chat archived.")
+    );
     client.chat.dismiss();
-    assert!(client.chat.error().is_none());
+    client.chat.new_chat(home.path().join("missing"));
+    client.chat.apply(Event::Offline(
+        id.runtime,
+        char_api::Failure::new("test.offline", "Host offline.", "fixture"),
+    ));
+    assert_eq!(client.chat.selected, Some(id));
+    assert_eq!(client.chat.items, items);
     client.close();
     Ok(())
 }

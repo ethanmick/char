@@ -90,6 +90,12 @@ struct Pending {
     next: Option<String>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum OpenReason {
+    Navigate,
+    AfterArchive(SessionRef),
+}
+
 #[derive(Default)]
 pub struct Chat {
     pub dev_copy: bool,
@@ -105,10 +111,11 @@ pub struct Chat {
     pub draft: String,
     pub unread: HashSet<SessionRef>,
     pending: HashMap<SessionRef, Pending>,
-    opening: HashSet<RuntimeId>,
+    opening: HashMap<RuntimeId, OpenReason>,
     focus: Option<RuntimeId>,
     errors: HashMap<SessionRef, Failure>,
     pub global: Option<Failure>,
+    cleanup_warning: Option<Failure>,
     pub folder: PathBuf,
     edits: HashMap<SessionRef, Edit>,
     conflicts: HashMap<SessionRef, String>,
@@ -152,7 +159,7 @@ impl Chat {
     /// Wait for the initial snapshot before offering an editor or commands.
     pub fn loading(&self) -> bool {
         self.selected.is_some_and(|id| {
-            self.opening.contains(&id.runtime)
+            self.opening.contains_key(&id.runtime)
                 || (self.current().is_none() && self.error().is_none())
         })
     }
@@ -287,14 +294,17 @@ impl Chat {
         self.selected
             .is_some_and(|id| self.conflicts.contains_key(&id))
     }
+    pub fn global_error(&self) -> Option<&Failure> {
+        self.global.as_ref().or(self.cleanup_warning.as_ref())
+    }
     pub fn error(&self) -> Option<&Failure> {
-        self.global
-            .as_ref()
+        self.global_error()
             .or_else(|| self.host()?.error.as_ref())
             .or_else(|| self.errors.get(&self.selected?))
     }
     pub fn dismiss(&mut self) {
         if self.global.take().is_none()
+            && self.cleanup_warning.take().is_none()
             && let Some(id) = self.selected
             && !self.conflict()
         {
@@ -323,7 +333,7 @@ impl Chat {
             && !self.pending()
             && self
                 .selected
-                .is_some_and(|id| !self.opening.contains(&id.runtime))
+                .is_some_and(|id| !self.opening.contains_key(&id.runtime))
     }
     pub fn can_send(&self) -> bool {
         self.ready()
@@ -346,12 +356,15 @@ impl Chat {
         true
     }
     fn open(&mut self, runtime: RuntimeId, action: Action) {
-        if !self.opening.contains(&runtime)
+        self.open_for(runtime, action, OpenReason::Navigate);
+    }
+    fn open_for(&mut self, runtime: RuntimeId, action: Action, reason: OpenReason) {
+        if !self.opening.contains_key(&runtime)
             && !self.pending.keys().any(|id| id.runtime == runtime)
             && self.hosts.iter().any(|h| h.id == runtime && h.online)
             && self.post(runtime, action)
         {
-            self.opening.insert(runtime);
+            self.opening.insert(runtime, reason);
             self.focus = Some(runtime);
         }
     }
@@ -379,7 +392,7 @@ impl Chat {
     pub fn select(&mut self, id: SessionRef) {
         if self.selected != Some(id) {
             self.open(id.runtime, Action::Select(id));
-        } else if !self.opening.contains(&id.runtime) {
+        } else if !self.opening.contains_key(&id.runtime) {
             self.focus = None;
         }
     }
@@ -397,14 +410,14 @@ impl Chat {
         if self.selected != Some(id) || self.focus.is_some() || self.folder.as_os_str().is_empty() {
             return;
         }
-        if let Some(ws) = self
+        let action = self
             .host()
             .and_then(|h| h.workspaces.iter().find(|w| w.path == self.folder))
-        {
-            self.create(ws.id);
-        } else {
-            self.open(id.runtime, Action::Folder(id.runtime, self.folder.clone()));
-        }
+            .map_or_else(
+                || Action::Folder(id.runtime, self.folder.clone()),
+                |w| Action::New(w.id),
+            );
+        self.open_for(id.runtime, action, OpenReason::AfterArchive(id));
         if self.focus.is_none() {
             self.clear_selection();
         }
@@ -420,7 +433,7 @@ impl Chat {
     }
     pub fn edit(&mut self, text: String) {
         let Some(id) = self.selected else { return };
-        if !self.opening.contains(&id.runtime) {
+        if !self.opening.contains_key(&id.runtime) {
             self.focus = None;
         }
         self.draft = text.clone();
@@ -494,10 +507,11 @@ impl Chat {
         );
     }
     pub fn progress(&self) -> Option<&'static str> {
-        if self.loading() && self.current().is_some_and(|t| t.session.setup.archived) {
+        let id = self.selected?;
+        if self.opening.get(&id.runtime) == Some(&OpenReason::AfterArchive(id)) {
             return Some("Opening chat…");
         }
-        self.pending.get(&self.selected?)?.progress
+        self.pending.get(&id)?.progress
     }
     pub fn configure(&mut self, value: String) {
         if let Some(picker) = &self.worktree {
@@ -689,10 +703,12 @@ impl Chat {
                 if self.selected.is_none_or(|id| id.runtime != runtime) {
                     self.show_stopped_owner(runtime);
                 }
-                self.opening.remove(&runtime);
+                let reason = self.opening.remove(&runtime);
                 if self.focus == Some(runtime) {
                     self.focus = None;
-                    if self.current().is_some_and(|t| t.session.setup.archived) {
+                    if let Some(OpenReason::AfterArchive(id)) = reason
+                        && self.selected == Some(id)
+                    {
                         self.clear_selection();
                     }
                 }
@@ -775,12 +791,14 @@ impl Chat {
                 }
             }
             Event::OpenError(runtime, mut error) => {
-                self.opening.remove(&runtime);
+                let reason = self.opening.remove(&runtime);
                 if self.focus == Some(runtime) {
                     self.focus = None;
                     // The archive already succeeded. Return to the workspace
                     // chooser instead of reopening a read-only transcript.
-                    if self.current().is_some_and(|t| t.session.setup.archived) {
+                    if let Some(OpenReason::AfterArchive(id)) = reason
+                        && self.selected == Some(id)
+                    {
                         self.clear_selection();
                         error.message = format!("Chat archived. {}", error.message);
                     }
@@ -846,7 +864,9 @@ impl Chat {
                         match c {
                             // Cleanup can fail after the archive has committed.
                             // Keep the notice visible in the new chat.
-                            Change::CleanupFailed(error) if confirmed => self.global = Some(error),
+                            Change::CleanupFailed(error) if confirmed => {
+                                self.cleanup_warning = Some(error)
+                            }
                             Change::Failed(error) | Change::CleanupFailed(error) => {
                                 self.errors.insert(id, error);
                             }

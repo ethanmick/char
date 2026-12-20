@@ -46,7 +46,7 @@ impl View {
         handle: rune::AppHandle<Window>,
     ) -> Self {
         let sender = char_ui_runtime::start(name, default, path, move |update| {
-            handle.update(move |w, tx| match update {
+            handle.update(move |w, _| match update {
                 Ok(mut batch) => {
                     let mount = batch.mount;
                     let keys = std::mem::take(&mut batch.shortcuts);
@@ -58,10 +58,6 @@ impl View {
                     };
                     let was_following = view.follows_selection;
                     let ok = view.apply(batch);
-                    if ok && name == "Composer" && w.focus_on_mount && view.has_editor() {
-                        w.focus_on_mount = false;
-                        tx.focus("input", false);
-                    }
                     let follows = view.follows_selection;
                     if ok
                         && (follows != was_following
@@ -126,10 +122,6 @@ impl View {
     }
     pub(super) fn widgets(&self) -> impl Iterator<Item = (NodeId, &Widget)> {
         self.nodes.iter().map(|(id, n)| (*id, &n.kind))
-    }
-    pub(super) fn has_editor(&self) -> bool {
-        self.widgets()
-            .any(|(_, kind)| matches!(kind, Widget::Editor { session: None, .. }))
     }
     pub(super) fn connect_catalog(&mut self, target: &View) {
         self.catalog = target.sender.clone();
@@ -655,7 +647,6 @@ pub(super) fn dispatch(w: &mut Window, tx: &mut Tx, command: Command, target: &s
         Command::Folder if !w.customizing => w.folder(tx),
         Command::Toggle => w.toggle(tx),
         Command::Find => {
-            w.focus_on_mount = false;
             w.find_on_open = w.chat.loading();
             w.sidebar.finding |= w.choosing;
             w.choosing = false;
