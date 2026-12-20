@@ -344,3 +344,47 @@ fn reopening_a_bound_pane_resets_disclosures_when_previews_replace_details() {
     assert!(pane.disclosures.expanded.is_empty());
     assert_eq!(pane.disclosures.revision, 1);
 }
+
+#[test]
+fn draft_receipts_preserve_the_workspace_projection_until_the_public_title_changes() {
+    let mut w = window(session_data("Draft · first"));
+    let id = w.chat.threads[0].id;
+    w.chat.selected = Some(id);
+    let mut rt = Runtime::new(w, view::render, (1100., 760.), Env::new(true, 1.));
+    rt.frame(0.);
+    rt.update(|w, tx| {
+        let initial = w.view_revision.get();
+        assert!(!w.receive(Event::Saved(id, 2, "second".into()), tx));
+        assert_eq!(w.view_revision.get(), initial);
+        let mut session = session_data("Draft · second");
+        session.revision = 2;
+        session.guard.draft = 2;
+        w.receive(
+            Event::Changed(
+                id.runtime,
+                session.clone(),
+                Some(Change::DraftSaved),
+                Some("second".into()),
+            ),
+            tx,
+        );
+        assert_eq!(w.input.text.as_str(), "second");
+        assert_eq!(w.chat.current().unwrap().session.guard.draft, 2);
+        assert_eq!(w.view_revision.get(), initial);
+
+        session.preview = None;
+        session.revision = 3;
+        session.guard.draft = 3;
+        w.receive(
+            Event::Changed(
+                id.runtime,
+                session,
+                Some(Change::DraftSaved),
+                Some(String::new()),
+            ),
+            tx,
+        );
+        assert!(w.input.text.is_empty());
+        assert_eq!(w.view_revision.get(), initial + 1);
+    });
+}

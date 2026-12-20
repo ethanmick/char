@@ -13,7 +13,7 @@ use std::{cell::RefCell, collections::HashMap, sync::Arc};
 /// Pair only exact IDs in one turn. Text-only historical tool rows stay separate.
 pub(crate) fn metadata(chat: &Chat) -> Value {
     let mut starts = HashMap::new();
-    let ended = finished_calls(chat);
+    let ended = finished_calls(chat.items.iter());
     for item in &chat.items {
         if matches!(item.kind, Kind::User | Kind::Event)
             && let Some(turn) = item.info.turn
@@ -129,6 +129,10 @@ impl Cache {
         } else {
             &Value::Null
         };
+        // A worker patch is a snapshot. A missing tool binding is newer than
+        // that snapshot, while an explicit null means the plugin hid the row.
+        // Keep custom policies on their last complete set of tool bindings.
+        let native_tools = p.is_null() || p["nativeTools"] == true;
         let mut entries = Vec::new();
         let extra = |entries: &mut Vec<Entry>, name: &str, builtin: &str| {
             let body = if p[name].is_array() {
@@ -149,7 +153,13 @@ impl Cache {
         if key.older {
             extra(&mut entries, "history", "HistoryLoader");
         }
-        let ended = finished_calls(chat);
+        // Do not change an expanded start into a historical disclosure
+        // before the custom snapshot has handled its terminal record.
+        let ended = finished_calls(
+            chat.items
+                .iter()
+                .filter(|item| native_tools || p["rows"].get(item.id.to_string()).is_some()),
+        );
         for (index, item) in chat.items.iter().enumerate() {
             let last = index + 1 == chat.items.len();
             if last
@@ -163,6 +173,16 @@ impl Cache {
             let item_key = id.to_string();
             let template = p["rows"].get(&item_key);
             if template == Some(&Value::Null) {
+                continue;
+            }
+            let retained_start = item.info.tool.as_ref().is_some_and(|tool| {
+                tool.phase == ToolPhase::Running
+                    && ended.contains(&(item.info.turn, tool.call_id.as_str()))
+            });
+            if native_tools && retained_start {
+                continue;
+            }
+            if !native_tools && item.kind == Kind::Tool && template.is_none() {
                 continue;
             }
             if let Some(group) = template.and_then(|v| v["group"].as_str()) {
@@ -184,10 +204,6 @@ impl Cache {
                     continue;
                 }
             }
-            let retained_start = item.info.tool.as_ref().is_some_and(|tool| {
-                tool.phase == ToolPhase::Running
-                    && ended.contains(&(item.info.turn, tool.call_id.as_str()))
-            });
             let body = template
                 .map(|t| t["body"].clone())
                 .unwrap_or_else(|| fallback(item.kind));
@@ -528,6 +544,8 @@ pub(crate) fn render(w: &Window, t: &Theme, presentation: &Value, revision: Revi
     };
     let name = format!("messages-{}", session.unwrap_or_default());
     let dark = t.dark;
+    let run = w.chat.current().and_then(|t| t.session.guard.run);
+    let last_is_tool = w.chat.items.last().is_some_and(|m| m.kind == Kind::Tool);
     let gap = dimension(presentation, "gap", 16., 0., 80.);
     let key_version = (
         revision,
@@ -565,11 +583,16 @@ pub(crate) fn render(w: &Window, t: &Theme, presentation: &Value, revision: Revi
                     .chat
                     .current()
                     .is_some_and(|t| t.session.activity == Activity::Running);
+                // A sibling's patch changes the presentation revision but
+                // should not invalidate unchanged Markdown and tool controls.
                 let version = (
-                    revision,
+                    (revision.0, revision.1, session, &w.pane_id),
+                    (&entry.body, entry.grouped),
                     dark,
                     live,
                     entry.retained_start,
+                    entry.key == "working" && last_is_tool,
+                    item.is_some_and(|m| m.kind == Kind::Tool && run == m.info.turn),
                     w.disclosures.revision,
                     w.copied == item.map(|m| m.id),
                     item.map(|m| (m.text.len(), m.info.updated_ms)),
@@ -583,7 +606,14 @@ pub(crate) fn render(w: &Window, t: &Theme, presentation: &Value, revision: Revi
                         theme: &Theme::new(dark),
                         session,
                     };
-                    col()
+                    // An exit fade would retain the start over its replacement
+                    // when a completion shares a commit with user input.
+                    let container = if item.is_some_and(|m| m.kind == Kind::Tool) {
+                        col().transition(rune::Transition::none())
+                    } else {
+                        col()
+                    };
+                    container
                         .w_full()
                         .gap(5.)
                         .px(if entry.grouped { 16. } else { 0. })
@@ -598,6 +628,11 @@ pub(crate) fn render(w: &Window, t: &Theme, presentation: &Value, revision: Revi
         .min_h(0.)
         .w_full()
         .scroll(ScrollSpec::stick_bottom())
+        // Rune 82d76081 auto-retains unobserved virtual scrollports. Its
+        // wheel-only transforms jump when interleaved with editor commits.
+        // Keep virtual rows, but make layout own each timeline offset until
+        // the retained path passes the mixed wheel + typing replay.
+        .on_scroll_offset(|_| {})
         .child(list)
 }
 
@@ -653,6 +688,106 @@ mod tests {
         assert!(
             matches!(&blocks[2],Block::Para(inline) if inline.spans.iter().any(|(_,_,style)|*style==Style::Strike))
         );
+    }
+
+    fn tool(id: i64, phase: ToolPhase) -> Item {
+        let activity = ToolActivity {
+            input: None,
+            description: None,
+            details: None,
+            call_id: "one".into(),
+            phase,
+            action: ToolAction::Command {
+                command: "cat README.md".into(),
+                read: true,
+            },
+            duration_ms: None,
+            exit_code: None,
+            output: (phase == ToolPhase::Completed).then(|| "result".into()),
+        };
+        Item {
+            id,
+            kind: Kind::Tool,
+            text: activity.summary(),
+            info: ItemInfo {
+                turn: Some(1),
+                tool: Some(Box::new(activity)),
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn completion_frame_replaces_start_before_worker_replies() {
+        use rune::{Env, Runtime};
+        let mut window = Window::default();
+        window.chat.selected = Some(SessionRef::default());
+        window.chat.items.push(tool(1, ToolPhase::Running));
+        window
+            .disclosures
+            .expanded
+            .insert(format!("{}/tool-1-one", SessionRef::default()));
+        // Hold the worker at its running snapshot through the completion frame.
+        let mut rt = Runtime::new(
+            window,
+            |w, _| {
+                let snapshot = json!({
+                    "session": SessionRef::default().to_string(),
+                    "nativeTools": true,
+                    "rows": {"1":{"body":fallback(Kind::Tool)}}
+                });
+                render(w, &Theme::new(true), &snapshot, (1, 1, 1))
+            },
+            (600., 480.),
+            Env::new(true, 1.),
+        );
+        rt.frame(0.);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("row-item-1"))
+        );
+        rt.update(|w, _| w.chat.items.push(tool(2, ToolPhase::Completed)));
+        rt.frame(0.016);
+        let elements = rt.elements();
+        assert!(elements.iter().any(|e| e.text.as_deref() == Some("result")));
+        for (key, expected) in [
+            ("row-item-1", false),
+            ("row-item-2", true),
+            ("tool-2", true),
+        ] {
+            assert_eq!(
+                elements.iter().any(|e| e.key.as_deref() == Some(key)),
+                expected,
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn custom_rollup_never_flashes_an_unbound_tool_or_loses_a_retained_start() {
+        let mut w = Window::default();
+        w.chat.selected = Some(SessionRef::default());
+        w.chat.items = vec![tool(1, ToolPhase::Running), tool(2, ToolPhase::Completed)];
+        let mut snapshot = json!({
+            "session": SessionRef::default().to_string(),
+            "nativeTools": false,
+            "rows": {"1":{"body":fallback(Kind::Tool)}}
+        });
+        let keys = |v, snapshot: &Value| {
+            w.transcript
+                .plan(&w, snapshot, (1, 1, v))
+                .iter()
+                .map(|row| row.key.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(keys(1, &snapshot), ["item-1"]);
+        assert!(!w.transcript.plan(&w, &snapshot, (1, 1, 1))[0].retained_start);
+        snapshot["rows"]["2"] = json!({"body":fallback(Kind::Tool)});
+        assert_eq!(keys(2, &snapshot), ["item-1", "item-2"]);
+        snapshot["rows"]["2"] = Value::Null;
+        assert_eq!(keys(3, &snapshot), ["item-1"]);
+        assert_eq!(keys(4, &Value::Null), ["item-2"]);
     }
 
     #[test]

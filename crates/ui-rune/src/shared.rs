@@ -162,7 +162,7 @@ pub fn transcript<W: Conversation>(
     let busy = chat
         .current()
         .is_some_and(|c| c.session.activity == Activity::Running);
-    let ended = finished_calls(chat);
+    let ended = finished_calls(chat.items.iter());
     let mut tools = None;
     for (i, item) in chat.items.iter().enumerate() {
         let last = i + 1 == chat.items.len();

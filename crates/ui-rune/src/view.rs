@@ -108,8 +108,11 @@ pub(super) fn bound_editor(
         .on_edit_opt(move |w: &mut Window| w.pane_mut(&edit).map(|p| &mut p.input))
         .on_input_change(move |w: &mut Window, _| {
             if let Some(p) = w.pane_mut(&change) {
+                let before = p.chat.can_send();
                 p.chat.edit(p.input.text.to_string());
-                w.projected.set(None);
+                if before != p.chat.can_send() {
+                    w.projected.set(None);
+                }
             }
         })
         .on_submit(move |w: &mut Window, tx: &mut Tx| w.submit_bound(&key, tx));

@@ -2,9 +2,10 @@ use super::*;
 use char_api::{Item, ToolAction, ToolActivity, ToolPhase};
 use std::collections::HashSet;
 
-pub(crate) fn finished_calls(chat: &Chat) -> HashSet<(Option<i64>, &str)> {
-    chat.items
-        .iter()
+pub(crate) fn finished_calls<'a>(
+    items: impl Iterator<Item = &'a Item>,
+) -> HashSet<(Option<i64>, &'a str)> {
+    items
         .filter_map(|item| {
             let tool = item.info.tool.as_deref()?;
             (tool.phase != ToolPhase::Running && !tool.call_id.is_empty())
