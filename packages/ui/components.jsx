@@ -7,7 +7,7 @@ export function components(useSelected, api = {}) {
   const Parts = React.createContext({});
   const useSidebar = () => useContext(State);
   const Sidebar = "Sidebar", Box = "Box", Icon = "Icon", SearchInput = "SearchInput";
-  const Pressable = api.Pressable ?? "Pressable", ScrollView = "ScrollView", Browser = "Browser";
+  const Pressable = api.Pressable ?? "Pressable", ScrollView = "ScrollView";
   const Row = props => <Box direction="row" center gap={6} {...props} />;
   const Column = props => <Box gap={4} {...props} />;
   const Spacer = props => <Box grow={1} {...props} />;
@@ -26,10 +26,9 @@ export function components(useSelected, api = {}) {
     </Pressable>;
   }
   function NewChat() {
-    const { choosing } = useSidebar();
-    const title = choosing ? "Cancel" : "New chat";
+    const title = "New chat";
     return <Pressable command="new" label={title} height={36} px={10} gap={9} fill="raised" border>
-      <Icon name={choosing ? "close" : "new"} size={17} color="ink" />
+      <Icon name="new" size={17} color="ink" />
       <Text color="ink" weight={540}>{title}</Text>
       <Spacer /><Text size={12}>⌘N</Text>
     </Pressable>;
@@ -62,36 +61,6 @@ export function components(useSelected, api = {}) {
         <Text size={12} color="accent">Stopped · Details</Text>
       </Pressable>}
     </Row>;
-  }
-  function WorkspaceRow({ host, workspace }) {
-    return <Pressable command="workspace" target={workspace.id} disabled={!host.online}
-      label={"New chat on " + host.name + " in " + workspace.name} height={35} px={10} gap={9}>
-      <Icon name="folder" /><Text grow={1} color="ink">{workspace.name}</Text>
-    </Pressable>;
-  }
-  function BrowseButton({ host, local }) {
-    return <Pressable command="browse" target={host.id} px={10} gap={9}
-      label={local ? "Choose another folder on this Mac" : "Browse folders on " + host.name}>
-      <Icon name="folder" /><Text grow={1} color="ink">{local ? "Other folder…" : "Browse folders…"}</Text>
-    </Pressable>;
-  }
-  function WorkspacePicker() {
-    const { hosts, browsing } = useSidebar();
-    const parts = useContext(Parts);
-    const Host = part("HostRow", parts.HostRow ?? HostRow);
-    const Entry = part("WorkspaceRow", parts.WorkspaceRow ?? WorkspaceRow);
-    const Browse = part("BrowseButton", parts.BrowseButton ?? BrowseButton);
-    return <Column grow={1}>
-      <Text variant="section">{hosts.find(h => h.id === browsing)?.name ?? "Choose a workspace"}</Text>
-      <Slot name="sidebar.workspace.actions" hosts={hosts} />
-      {browsing ? <Browser /> : <ScrollView>
-        {hosts.map((host, i) => <React.Fragment key={host.id}>
-          <Host host={host} />
-          {host.workspaces?.map(ws => <Entry key={ws.id} host={host} workspace={ws} />)}
-          {host.online && <Browse host={host} local={i === 0} />}
-        </React.Fragment>)}
-      </ScrollView>}
-    </Column>;
   }
   function SessionStatus({ session }) {
     const status = { review: "Review", working: "Working", stopped: "Stopped" }[session.activity];
@@ -261,27 +230,24 @@ export function components(useSelected, api = {}) {
   }
   function ChatSidebar({ parts = {}, rowHeight, ...props }) {
     const New = part("NewChat", parts.NewChat ?? NewChat);
-    const Picker = part("WorkspacePicker", parts.WorkspacePicker ?? WorkspacePicker);
     const Search = part("SearchField", parts.SearchField ?? SearchField);
     const List = part("SessionList", parts.SessionList ?? SessionList);
     const Title = part("Heading", parts.Heading ?? Heading);
     const Bottom = part("Footer", parts.Footer ?? Footer);
-    const { multi, hosts, choosing } = props;
+    const { multi, hosts } = props;
     return <Parts.Provider value={parts}><Sidebar>
       {(multi || hosts[0]?.online) && <New />}
       <Slot name="sidebar.actions" />
-      {choosing ? <Picker /> : <>
-        <Search />
-        {!multi && <Title />}
-        <Slot name="sidebar.pinned" />
-        <List {...props} rowHeight={rowHeight} />
-      </>}
+      <Search />
+      {!multi && <Title />}
+      <Slot name="sidebar.pinned" />
+      <List {...props} rowHeight={rowHeight} />
       <Slot name="sidebar.footer" />
       <Bottom />
     </Sidebar></Parts.Provider>;
   }
   const ui = { Sidebar, Box, Row, Column, Spacer, Text, Icon, Pressable, Button, ScrollView, VirtualList,
     ChatSidebar, SessionList, SessionRow, SessionTitle, SessionStatus, HostRow, GroupHeader, Footer, Heading, NewChat,
-    SearchInput, SearchField, WorkspacePicker, WorkspaceRow, BrowseButton, FolderBrowser: Browser, useSelected, useSidebar };
+    SearchInput, SearchField, useSelected, useSidebar };
   return { ui, State };
 }

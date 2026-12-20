@@ -52,7 +52,7 @@ and the TSX transformer. It runs without Node or a browser.
 
 - Type immediately. Return sends, Shift+Return adds a line, and a follow-up during a reply steers it. Use Stop or Esc to interrupt.
 - Select a tool row to inspect its input and output. Each call opens independently. Long results scroll inside the row.
-- ⌘N starts a chat in the current folder. ⌘O or the folder control starts a chat in a different folder. Set `CHAR_WORKSPACE` to choose the launch folder explicitly.
+- ⌘N starts a chat in the current folder on the same runtime. Use ⌘O or the composer’s folder control to choose another location. Set `CHAR_WORKSPACE` to choose the launch folder explicitly.
 - ⌘B toggles the sidebar and ⌘F searches chat titles. Switching chats keeps other work running.
 - Desktop, Ember and the CLI automatically use the same local runtime. If an older Char has the profile locked, let its work finish, quit it once and retry.
 
@@ -196,7 +196,7 @@ export default function Sidebar(props: SidebarProps) {
 ```
 
 Define replacements outside the root function to keep their identity stable.
-`parts` accepts `NewChat`, `WorkspacePicker`, `SearchField`,
+`parts` accepts `NewChat`, `SearchField`,
 `Heading`, `SessionList`, `HostRow`, `SessionRow`, `Leading`, `Trailing` and `Footer`.
 A component returning `null` hides its part. Import the original component to
 wrap it. `Leading` and `Trailing` receive the session and replace the default
@@ -396,9 +396,14 @@ change an entry, check the new target, run `char hosts remove Mini` and add it
 again. The same OS account has interactive control, including approvals.
 Never copy a profile to create a second independent host with the same ID.
 
-Reopen the desktop after editing the host list. **New chat** shows registered
-folders grouped by host. Browse for another folder or select an existing conversation.
-The composer shows where commands run. In the CLI, `/list` and `/switch` apply
+Reopen the desktop after editing the host list. Click the folder in the composer
+or press ⌘O. Select the runtime name at the top to switch machines. Choose a saved
+folder or **Browse folders…** to start a new chat. On this Mac, Browse opens the
+system folder dialog. On a remote runtime, navigate from its home directory or
+enter an absolute path and press Return, then choose **Use this folder**. Drafts
+stay with their original chats.
+
+In the CLI, `/list` and `/switch` apply
 to the selected host. Use `--workspace /absolute/path/on/host` for a new folder or specify a known
 workspace by its ID or unique folder name.
 

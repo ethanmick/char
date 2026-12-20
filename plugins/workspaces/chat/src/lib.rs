@@ -282,6 +282,11 @@ impl Chat {
     pub fn online(&self) -> bool {
         self.host().is_some_and(|h| h.online)
     }
+    pub fn is_local(&self, runtime: RuntimeId) -> bool {
+        self.routes
+            .as_ref()
+            .is_some_and(|routes| routes.local == runtime)
+    }
     pub fn embedded(&self) -> bool {
         self.routes.as_ref().is_some_and(|r| r.embedded)
     }

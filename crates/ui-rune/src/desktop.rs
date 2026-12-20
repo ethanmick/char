@@ -1,3 +1,5 @@
+#[path = "picker.rs"]
+mod picker;
 #[path = "regions.rs"]
 mod regions;
 #[path = "renderer.rs"]
@@ -51,7 +53,7 @@ pub struct Window {
     right_rail: Cell<bool>,
     hidden: bool,
     drawer: bool,
-    choosing: bool,
+    picker: Option<picker::Picker>,
     copied_path: bool,
     details: bool,
     pub(crate) copied: Option<i64>,
@@ -83,7 +85,7 @@ impl Window {
 
     fn sync_sidebar(&mut self) {
         self.sidebar
-            .sync(&self.chat, &self.search.text, self.choosing, false, None);
+            .sync(&self.chat, &self.search.text, false, None);
     }
 
     fn connect(&mut self) {
@@ -97,7 +99,7 @@ impl Window {
                 self.input.focused = true;
                 self.chat = chat;
                 self.mount_views(handle.clone());
-                self.sidebar.sync(&self.chat, "", false, true, None);
+                self.sidebar.sync(&self.chat, "", true, None);
                 self.worker = Some(thread::spawn(move || {
                     driver(Box::new(move |event| {
                         handle.update_if(move |w, tx| w.receive(event, tx));
@@ -183,7 +185,16 @@ impl Window {
         let draft = is_draft_update(&event);
         let preview = draft && changed.is_some() && changed == self.chat.selected;
         let title = preview.then(|| self.chat.current().map(regions::projected_title));
+        let browsing = match &event {
+            Event::Browsed(_, result) if self.chat.loading_folders() => Some(result.is_err()),
+            _ => None,
+        };
         self.apply_chat_event(event);
+        if let Some(failed) = browsing
+            && !self.chat.loading_folders()
+        {
+            self.browse_complete(failed);
+        }
         let renamed =
             title.is_some_and(|old| old != self.chat.current().map(regions::projected_title));
         if (!delta && !draft) || renamed || before != self.chat.items.len() {
@@ -213,8 +224,7 @@ impl Window {
             self.find_on_open = false;
         }
         if opened {
-            self.chat.close_browser();
-            self.choosing = false;
+            self.close_picker();
             if !keep_search {
                 self.drawer = false;
             }
@@ -226,13 +236,8 @@ impl Window {
             tx.instant();
         }
         if !delta {
-            self.sidebar.sync(
-                &self.chat,
-                &self.search.text,
-                self.choosing,
-                catalog,
-                changed,
-            );
+            self.sidebar
+                .sync(&self.chat, &self.search.text, catalog, changed);
         }
         if opened || sent || configured || (was_working && self.chat.progress().is_none()) {
             if keep_search {
@@ -261,42 +266,28 @@ impl Window {
 
     fn new_chat(&mut self, tx: &mut Tx) {
         self.find_on_open = false;
-        self.chat.close_browser();
-        if self.chat.multi() {
-            self.choosing = !self.choosing;
-            self.drawer = self.narrow.get();
-            self.hidden = false;
-            self.search = TextEdit::new("");
-            self.sync_sidebar();
-            tx.instant();
-            return;
-        }
-        // With no selection the welcome screen can still open a local folder.
-        if !self.chat.hosts.first().is_some_and(|h| h.online) {
-            return;
-        }
-        if self.chat.folder.as_os_str().is_empty() {
-            self.local_folder(tx);
-            return;
-        }
-        self.chat.new_chat(self.chat.folder.clone());
-        tx.focus("input", false);
-    }
-
-    fn folder(&mut self, tx: &mut Tx) {
-        if self.chat.multi() {
-            if !self.choosing {
-                self.new_chat(tx);
-            }
-        } else if self.chat.online() {
-            self.local_folder(tx);
+        self.close_picker();
+        if let Some(id) = self.chat.selected
+            && self.chat.online()
+            && !self.chat.folder.as_os_str().is_empty()
+        {
+            self.chat.start_in(id.runtime, self.chat.folder.clone());
+            tx.focus("input", false);
+        } else {
+            self.folder(tx);
         }
     }
 
     fn local_folder(&mut self, tx: &mut Tx) {
+        self.close_picker();
         tx.open_folder(
             FileDialogOptions {
                 title: "New chat in folder".into(),
+                directory: self
+                    .chat
+                    .selected
+                    .filter(|id| self.chat.is_local(id.runtime))
+                    .map(|_| self.chat.folder.clone()),
                 ..Default::default()
             },
             |w: &mut Window, result, tx| {
@@ -340,8 +331,7 @@ impl Window {
     }
 
     fn toggle(&mut self, tx: &mut Tx) {
-        self.choosing = false;
-        self.sync_sidebar();
+        self.close_picker();
         if self.narrow.get() {
             self.drawer = !self.drawer
         } else {
@@ -404,6 +394,10 @@ impl Window {
             return true;
         }
         if matches!(e.key, Key::Escape) {
+            if self.picker.is_some() {
+                self.dismiss_picker(tx);
+                return true;
+            }
             self.find_on_open = false;
             // A notice can also belong to a read-only timeline without an editor.
             // Only the focused notice or editor may consume Escape for Details.
@@ -427,7 +421,6 @@ impl Window {
         match e.key {
             Key::Command('w') if self.background => tx.close_window(),
             Key::Command('q') | Key::Command('w') => tx.quit(),
-            Key::Escape if self.choosing => self.choosing = false,
             Key::Escape if self.drawer => self.drawer = false,
             Key::Escape if focused.is_some() => {
                 renderer::dispatch(self, tx, Command::Stop, focused.as_deref().unwrap());

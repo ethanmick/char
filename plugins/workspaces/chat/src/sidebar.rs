@@ -10,10 +10,8 @@ pub struct Projection {
     order: Vec<SessionRef>,
     selected: Option<SessionRef>,
     multi: bool,
-    choosing: bool,
     query: String,
     has_draft: bool,
-    browsing: Option<RuntimeId>,
 }
 
 fn summary(chat: &Chat, thread: &Thread, query: &str) -> Option<Value> {
@@ -76,20 +74,12 @@ impl Projection {
         &mut self,
         chat: &Chat,
         query: &str,
-        choosing: bool,
         catalog: bool,
         changed: Option<SessionRef>,
     ) -> Option<Value> {
-        let browsing = chat
-            .browsing
-            .as_ref()
-            .map(|(id, _)| *id)
-            .filter(|_| choosing);
         if !catalog
-            && browsing == self.browsing
             && changed.is_none()
             && self.query == query
-            && self.choosing == choosing
             && self.selected == chat.selected
             && self.has_draft != chat.draft.is_empty()
         {
@@ -100,15 +90,6 @@ impl Projection {
         if searching {
             self.query = query.into();
             delta["query"] = json!(query);
-        }
-        if browsing != self.browsing {
-            self.browsing = browsing;
-            delta["browsing"] = json!(browsing);
-        }
-        let picker_changed = self.choosing != choosing;
-        if picker_changed {
-            self.choosing = choosing;
-            delta["choosing"] = json!(choosing);
         }
         if self.multi != chat.multi() {
             self.multi = chat.multi();
@@ -122,7 +103,7 @@ impl Projection {
             self.selected = chat.selected;
             delta["selected"] = json!(self.selected.map(|id| id.to_string()));
         }
-        if catalog || picker_changed {
+        if catalog {
             let hosts = Value::Array(
                 chat.hosts
                     .iter()
@@ -136,13 +117,7 @@ impl Projection {
                         } else {
                             "connecting"
                         };
-                        let mut host = json!({"id":h.id,"name":h.name,"state":state,"online":h.online});
-                        if choosing {
-                            host["workspaces"] = Value::Array(h.workspaces.iter().map(|ws|
-                                json!({"id":format!("{}/{}",h.id,ws.id.workspace),"name":h.workspace_name(&ws.path)})
-                            ).collect());
-                        }
-                        host
+                        json!({"id":h.id,"name":h.name,"state":state,"online":h.online})
                     })
                     .collect(),
             );

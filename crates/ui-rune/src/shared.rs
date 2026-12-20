@@ -470,35 +470,6 @@ pub fn folder_list<W: Conversation>(chat: &Chat, t: &Theme) -> El {
     };
     let id = *runtime;
     let path = folders.path.clone();
-    let mut list = col()
-        .key(format!("folders-{id}-{}", path.display()))
-        .w_full()
-        .grow(1.)
-        .min_h(0.)
-        .scroll(ScrollSpec::default());
-    let entry = |key: String, name: &str, glyph: &'static Icon| {
-        t.button(key, name.to_owned())
-            .w_full()
-            .h(t.target(38.))
-            .px(6.)
-            .child(icon(glyph, 18.).color(t.muted))
-            .child(label(name, 15., 460., t.ink).truncate().grow(1.).min_w(0.))
-            .child(icon(&g::CHEVRON_RIGHT, 15.).color(t.muted))
-    };
-    if let Some(parent) = path.parent() {
-        let parent = parent.to_path_buf();
-        list = list.child(
-            entry("up".into(), "Parent folder", &g::CHEVRON_UP)
-                .on_press(move |w: &mut W| w.chat().browse(id, Some(parent.clone()))),
-        );
-    }
-    for (i, name) in folders.children.iter().enumerate() {
-        let child = path.join(name);
-        list = list.child(
-            entry(format!("dir-{i}"), name, &g::FOLDER)
-                .on_press(move |w: &mut W| w.chat().browse(id, Some(child.clone()))),
-        );
-    }
     let mut choose = t
         .button("choose", "Use this folder")
         .h(if cfg!(target_os = "ios") { 50. } else { 34. })
@@ -529,6 +500,55 @@ pub fn folder_list<W: Conversation>(chat: &Chat, t: &Theme) -> El {
                 .max_h(88.)
                 .scroll(ScrollSpec::default()),
         )
-        .child(list)
+        .child(directory_entries::<W>(runtime, folders, t))
         .child(choose)
+}
+
+pub(crate) fn directory_entries<W: Conversation>(
+    runtime: &char_api::client::RuntimeId,
+    folders: &char_api::client::Folders,
+    t: &Theme,
+) -> El {
+    let id = *runtime;
+    let path = &folders.path;
+    let mut list = col()
+        .key(format!("folders-{id}-{}", path.display()))
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .scroll(ScrollSpec::default());
+    let entry = |key: String, name: &str, glyph: &'static Icon| {
+        t.button(key, name.to_owned())
+            .w_full()
+            .h(t.target(if cfg!(target_os = "ios") { 38. } else { 32. }))
+            .px(6.)
+            .child(icon(glyph, 18.).color(t.muted))
+            .child(
+                label(
+                    name,
+                    if cfg!(target_os = "ios") { 15. } else { 13. },
+                    460.,
+                    t.ink,
+                )
+                .truncate()
+                .grow(1.)
+                .min_w(0.),
+            )
+            .child(icon(&g::CHEVRON_RIGHT, 15.).color(t.muted))
+    };
+    if let Some(parent) = path.parent() {
+        let parent = parent.to_path_buf();
+        list = list.child(
+            entry("up".into(), "Parent folder", &g::CHEVRON_UP)
+                .on_press(move |w: &mut W| w.chat().browse(id, Some(parent.clone()))),
+        );
+    }
+    for (i, name) in folders.children.iter().enumerate() {
+        let child = path.join(name);
+        list = list.child(
+            entry(format!("dir-{i}"), name, &g::FOLDER)
+                .on_press(move |w: &mut W| w.chat().browse(id, Some(child.clone()))),
+        );
+    }
+    list
 }

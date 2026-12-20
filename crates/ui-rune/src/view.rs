@@ -352,5 +352,8 @@ pub fn render(w: &Window, cx: &mut Cx<Window>) -> El {
                 .on_press(Window::toggle),
         );
     }
+    if let Some(picker) = &w.picker {
+        root = root.child(picker.render(w, t, width, height, visible.contains("folder")));
+    }
     root
 }

@@ -48,7 +48,6 @@ export function mount(source, rootType = "Sidebar") {
     props = {
       sessions: [],
       hosts: [],
-      choosing: false,
       query: "",
       multi: false,
     };

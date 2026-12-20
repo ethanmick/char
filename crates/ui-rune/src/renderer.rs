@@ -26,10 +26,8 @@ pub(super) struct View {
     // Rune tracks presentation changes through cached ancestors. TreeStore retains
     // text separately so a rename is still a single SetText.
     nodes: HashMap<NodeId, Tracked<Component>>,
-    // Editors, native folder browsers and their ancestors read live Window state.
+    // Editors and their ancestors read live Window state.
     live: HashSet<NodeId>,
-    search: bool,
-    pub(super) finding: bool,
     ranges: HashMap<NodeId, std::rc::Rc<Cell<(usize, usize)>>>,
     // Private titles are absent from the worker tree. Track them separately
     // so even an unchanged JSX subtree observes a new saved draft preview.
@@ -126,14 +124,7 @@ impl View {
     pub(super) fn connect_catalog(&mut self, target: &View) {
         self.catalog = target.sender.clone();
     }
-    pub fn sync(
-        &mut self,
-        chat: &Chat,
-        query: &str,
-        choosing: bool,
-        catalog: bool,
-        changed: Option<SessionRef>,
-    ) {
+    pub fn sync(&mut self, chat: &Chat, query: &str, catalog: bool, changed: Option<SessionRef>) {
         if catalog {
             self.draft_titles.clear();
         }
@@ -152,9 +143,7 @@ impl View {
             }
         }
         if let Some(tx) = &self.sender
-            && let Some(data) = self
-                .projection
-                .update(chat, query, choosing, catalog, changed)
+            && let Some(data) = self.projection.update(chat, query, catalog, changed)
         {
             if let Some(other) = &self.catalog {
                 let mut changes = serde_json::Map::new();
@@ -289,7 +278,6 @@ impl View {
         if structural {
             self.live.clear();
             self.fields.retain(|id, _| self.tree.contains(*id));
-            self.search = false;
             self.nodes.retain(|id, _| self.tree.contains(*id));
             self.ranges.retain(|id, _| self.tree.contains(*id));
             for (&id, node) in &self.nodes {
@@ -301,12 +289,10 @@ impl View {
                 match node.kind {
                     Widget::TextInput { .. }
                     | Widget::SearchInput
-                    | Widget::Browser
                     | Widget::Mount { .. }
                     | Widget::Editor { .. }
                     | Widget::Conversation { .. }
                     | Widget::Protection => {
-                        self.search |= matches!(node.kind, Widget::SearchInput);
                         let mut next = Some(id);
                         while let Some(key) = next {
                             self.live.insert(key);
@@ -327,9 +313,6 @@ impl View {
                 .nodes
                 .values()
                 .any(|n| matches!(n.kind, Widget::Conversation { session: None, .. }));
-        }
-        if self.search {
-            self.finding = false;
         }
         true
     }
@@ -415,7 +398,7 @@ fn validate(node: &Component) -> Option<NodeKind> {
             NodeKind::Text
         }
         Widget::Icon { icon, size, .. } if glyph(icon).is_some() && size_ok(size) => NodeKind::Box,
-        Widget::SearchInput | Widget::Browser => NodeKind::Box,
+        Widget::SearchInput => NodeKind::Box,
         Widget::TextInput { label, .. } if !label.trim().is_empty() => NodeKind::Box,
         Widget::Pressable {
             command,
@@ -425,13 +408,7 @@ fn validate(node: &Component) -> Option<NodeKind> {
         } => {
             if matches!(
                 command,
-                Some(
-                    Command::Select
-                        | Command::Workspace
-                        | Command::Retry
-                        | Command::Details
-                        | Command::Browse
-                )
+                Some(Command::Select | Command::Retry | Command::Details)
             ) && target.as_ref().is_none_or(|v| v.is_empty())
             {
                 return None;
@@ -570,10 +547,6 @@ pub(super) fn render(w: &Window, t: &Theme, width: f32) -> El {
         .gap(4.)
         .child(row().h(50.).window_drag());
     if let Some(root) = side.tree.root() {
-        // Cmd+F can dismiss the picker before the worker's commit arrives.
-        if !side.search && !w.choosing && side.finding {
-            rail = rail.child(row().h(34.).child(search(w, t)));
-        }
         for &id in side.tree.children_of(root).unwrap_or_default() {
             rail = rail.child(cached(w, t, side, id, false, width));
         }
@@ -583,9 +556,7 @@ pub(super) fn render(w: &Window, t: &Theme, width: f32) -> El {
                 .child(label("New chat", 13., 540., t.ink))
                 .on_press(Window::new_chat),
         );
-        if !w.choosing {
-            rail = rail.child(row().h(34.).child(search(w, t)))
-        }
+        rail = rail.child(row().h(34.).child(search(w, t)));
     }
     rail
 }
@@ -655,8 +626,7 @@ pub(super) fn dispatch(w: &mut Window, tx: &mut Tx, command: Command, target: &s
         Command::Toggle => w.toggle(tx),
         Command::Find => {
             w.preserve_search();
-            w.sidebar.finding |= w.choosing;
-            w.choosing = false;
+            w.close_picker();
             w.hidden = false;
             w.drawer = w.narrow.get();
             w.sync_sidebar();
@@ -714,41 +684,12 @@ pub(super) fn dispatch(w: &mut Window, tx: &mut Tx, command: Command, target: &s
                 tx.focus("input", false);
             }
         }
-        Command::Workspace => {
-            if w.choosing
-                && let Some((host, workspace)) = target.split_once('/')
-                && let Some(h) = w
-                    .chat
-                    .hosts
-                    .iter()
-                    .find(|h| h.online && h.id.to_string() == host)
-                && let Some(ws) = h
-                    .workspaces
-                    .iter()
-                    .find(|ws| ws.id.workspace.to_string() == workspace)
-            {
-                w.chat.create(ws.id)
-            }
-        }
         _ => {
-            let Some((i, h)) = w
-                .chat
-                .hosts
-                .iter()
-                .enumerate()
-                .find(|(_, h)| h.id.to_string() == target)
-            else {
+            let Some(h) = w.chat.hosts.iter().find(|h| h.id.to_string() == target) else {
                 return;
             };
             let runtime = h.id;
             match command {
-                Command::Browse if w.choosing && h.online => {
-                    if i == 0 {
-                        w.local_folder(tx)
-                    } else {
-                        w.chat.browse(runtime, None)
-                    }
-                }
                 Command::Retry if !h.online && h.error.is_some() => w.chat.retry(runtime),
                 Command::Details if w.chat.stopped_owner(runtime) => {
                     if w.chat.selected.is_none_or(|id| id.runtime != runtime) {
@@ -798,10 +739,8 @@ fn cached(w: &Window, t: &Theme, side: &View, id: NodeId, selected: bool, width:
             Some(Command::New) => "new".into(),
             Some(Command::Clear) => "clear".into(),
             Some(Command::Select) => format!("session-{target}-{}", id.0),
-            Some(Command::Workspace) => format!("workspace-{target}"),
             Some(Command::Details) => "local-stopped".into(),
             Some(Command::Retry) => format!("retry-{target}"),
-            Some(Command::Browse) => format!("browse-{target}"),
             _ => key.clone(),
         }
     } else {
@@ -1024,7 +963,6 @@ fn cached(w: &Window, t: &Theme, side: &View, id: NodeId, selected: bool, width:
                         )
                     })
             }
-            Widget::Browser => folder_list::<Window>(&w.chat, t),
             Widget::ScrollView { row_height } => {
                 let mut list = col()
                     .key(key.clone())
@@ -1071,7 +1009,12 @@ fn cached(w: &Window, t: &Theme, side: &View, id: NodeId, selected: bool, width:
                     .help_when_truncated(name);
                 if matches!(command, Some(Command::Folder | Command::CopyPath)) {
                     let help = if *command == Some(Command::Folder) {
-                        format!("{} · New chat in folder  ⌘O", w.chat.folder.display())
+                        w.visible.borrow_mut().insert("folder".into());
+                        button = button
+                            .has_popup(rune::HasPopup::Dialog)
+                            .expanded(w.picker.is_some())
+                            .controls("folder-picker");
+                        format!("{} · Choose folder  ⌘O", w.chat.folder.display())
                     } else {
                         w.chat
                             .current()

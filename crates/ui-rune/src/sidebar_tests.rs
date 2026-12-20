@@ -128,39 +128,12 @@ fn late_composer_respects_a_click_in_search_after_open() {
 }
 
 #[test]
-fn repeated_find_keeps_typing_in_search_until_the_picker_is_replaced() {
-    for width in [580., 1100.] {
-        let mut w = window(session_data("Existing chat"));
-        w.chat.selected = Some(w.chat.threads[0].id);
-        w.choosing = true;
-        w.drawer = true;
-        // No worker attached. Hold the picker tree without a search input for both shortcuts.
-        mount_sidebar(&mut w, [Widget::Sidebar, Widget::Box { direction: None }]);
-        let mut rt = Runtime::new(w, view::render, (width, 760.), Env::new(true, 1.));
-        rt.frame(0.);
-        for _ in 0..2 {
-            rt.update(|w, tx| assert!(w.key(&Key::Command('f').into(), tx)));
-            rt.frame(0.016);
-        }
-        rt.key(Key::Text("query".into()).into());
-        rt.frame(0.016);
-        rt.update(|w, _| {
-            assert_eq!(w.search.text.as_str(), "query");
-            assert!(w.input.text.is_empty());
-            assert!(w.chat.draft.is_empty());
-            mount_sidebar(w, [Widget::Sidebar, Widget::SearchInput]);
-            assert!(!w.sidebar.finding);
-        });
-    }
-}
-
-#[test]
 fn background_preview_refreshes_through_cached_containers_without_worker_traffic() {
     let mut w = window(session_data("Draft · original"));
     let id = w.chat.threads[0].id;
     let (tx, rx) = mpsc::channel();
     w.sidebar.sender = Some(tx);
-    w.sidebar.sync(&w.chat, "", false, true, None);
+    w.sidebar.sync(&w.chat, "", true, None);
     let Message::Update(initial) = rx.recv().unwrap() else {
         panic!()
     };
