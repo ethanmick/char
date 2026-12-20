@@ -46,7 +46,7 @@ impl View {
         handle: rune::AppHandle<Window>,
     ) -> Self {
         let sender = char_ui_runtime::start(name, default, path, move |update| {
-            handle.update(move |w, _| match update {
+            handle.update(move |w, tx| match update {
                 Ok(mut batch) => {
                     let mount = batch.mount;
                     let keys = std::mem::take(&mut batch.shortcuts);
@@ -58,6 +58,10 @@ impl View {
                     };
                     let was_following = view.follows_selection;
                     let ok = view.apply(batch);
+                    if ok && name == "Composer" && w.focus_on_mount && view.has_editor() {
+                        w.focus_on_mount = false;
+                        tx.focus("input", false);
+                    }
                     let follows = view.follows_selection;
                     if ok
                         && (follows != was_following
@@ -123,6 +127,10 @@ impl View {
     pub(super) fn widgets(&self) -> impl Iterator<Item = (NodeId, &Widget)> {
         self.nodes.iter().map(|(id, n)| (*id, &n.kind))
     }
+    pub(super) fn has_editor(&self) -> bool {
+        self.widgets()
+            .any(|(_, kind)| matches!(kind, Widget::Editor { session: None, .. }))
+    }
     pub(super) fn connect_catalog(&mut self, target: &View) {
         self.catalog = target.sender.clone();
     }
@@ -131,7 +139,6 @@ impl View {
         chat: &Chat,
         query: &str,
         choosing: bool,
-        archived: bool,
         catalog: bool,
         changed: Option<SessionRef>,
     ) {
@@ -155,7 +162,7 @@ impl View {
         if let Some(tx) = &self.sender
             && let Some(data) = self
                 .projection
-                .update(chat, query, choosing, archived, catalog, changed)
+                .update(chat, query, choosing, catalog, changed)
         {
             if let Some(other) = &self.catalog {
                 let mut changes = serde_json::Map::new();
@@ -648,6 +655,7 @@ pub(super) fn dispatch(w: &mut Window, tx: &mut Tx, command: Command, target: &s
         Command::Folder if !w.customizing => w.folder(tx),
         Command::Toggle => w.toggle(tx),
         Command::Find => {
+            w.focus_on_mount = false;
             w.find_on_open = w.chat.loading();
             w.sidebar.finding |= w.choosing;
             w.choosing = false;
@@ -692,16 +700,15 @@ pub(super) fn dispatch(w: &mut Window, tx: &mut Tx, command: Command, target: &s
             w.sync_sidebar();
             tx.focus("search", false);
         }
-        Command::ArchiveFilter => {
-            w.archived = !w.archived;
-            w.sync_sidebar();
-        }
         Command::Select => {
             let Some(id) = session_ref(target) else {
                 return;
             };
             if w.chat.hosts.iter().any(|h| h.id == id.runtime && h.online)
-                && w.chat.threads.iter().any(|c| c.id == id)
+                && w.chat
+                    .threads
+                    .iter()
+                    .any(|c| c.id == id && !c.session.setup.archived)
             {
                 w.drawer = false;
                 w.find_on_open = false;
@@ -792,7 +799,6 @@ fn cached(w: &Window, t: &Theme, side: &View, id: NodeId, selected: bool, width:
         match command {
             Some(Command::New) => "new".into(),
             Some(Command::Clear) => "clear".into(),
-            Some(Command::ArchiveFilter) => "archive-filter".into(),
             Some(Command::Select) => format!("session-{target}-{}", id.0),
             Some(Command::Workspace) => format!("workspace-{target}"),
             Some(Command::Details) => "local-stopped".into(),

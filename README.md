@@ -178,7 +178,7 @@ export default function Sidebar(props: SidebarProps) {
 ```
 
 Define replacements outside the root function to keep their identity stable.
-`parts` accepts `NewChat`, `WorkspacePicker`, `SearchField`, `ArchiveFilter`,
+`parts` accepts `NewChat`, `WorkspacePicker`, `SearchField`,
 `Heading`, `SessionList`, `HostRow`, `SessionRow`, `Leading`, `Trailing` and `Footer`.
 A component returning `null` hides its part. Import the original component to
 wrap it. `Leading` and `Trailing` receive the session and replace the default
@@ -425,9 +425,9 @@ contain other files. Git needs write access to its repository metadata too.
 
 ### Archive and restore
 
-Use **Archive chat** in the title bar after a reply finishes. Click **Restore
-chat** to undo. Later, use **Show archived chats** beside Chats to find it.
-In the terminal, use `/archive`, then `/list`, `/switch ID` and `/restore`.
+Use **Archive chat** in the title bar after a reply finishes. Char opens a new
+chat in the same project. The sidebar and search show only active chats.
+To restore an archived chat, use `/list`, `/switch ID` and `/restore` in the terminal.
 
 - History and drafts stay in Char. Archiving a Local chat leaves the folder alone.
 - For a clean managed checkout, Char pins its commit under `refs/char/archives/`

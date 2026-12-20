@@ -55,7 +55,6 @@ impl Command {
     pub const ALL: &'static [(&'static str, Command)] = &[
         ("new", Self::New),
         ("clear", Self::Clear),
-        ("archive-filter", Self::ArchiveFilter),
         ("select", Self::Select),
         ("retry", Self::Retry),
         ("details", Self::Details),

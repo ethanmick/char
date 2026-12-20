@@ -45,6 +45,7 @@ pub struct Window {
     input: TextEdit,
     search: TextEdit,
     find_on_open: bool,
+    focus_on_mount: bool,
     last_editor: Option<String>,
     sidebar: renderer::Sidebar,
     ui_dir: Option<std::path::PathBuf>,
@@ -53,7 +54,6 @@ pub struct Window {
     hidden: bool,
     drawer: bool,
     choosing: bool,
-    archived: bool,
     copied_path: bool,
     details: bool,
     pub(crate) copied: Option<i64>,
@@ -73,14 +73,8 @@ impl Window {
     }
 
     fn sync_sidebar(&mut self) {
-        self.sidebar.sync(
-            &self.chat,
-            &self.search.text,
-            self.choosing,
-            self.archived,
-            false,
-            None,
-        );
+        self.sidebar
+            .sync(&self.chat, &self.search.text, self.choosing, false, None);
     }
 
     fn connect(&mut self) {
@@ -94,12 +88,7 @@ impl Window {
                 self.input.focused = true;
                 self.chat = chat;
                 self.mount_views(handle.clone());
-                self.archived = self
-                    .chat
-                    .current()
-                    .is_some_and(|t| t.session.setup.archived);
-                self.sidebar
-                    .sync(&self.chat, "", false, self.archived, true, None);
+                self.sidebar.sync(&self.chat, "", false, true, None);
                 self.worker = Some(thread::spawn(move || {
                     driver(Box::new(move |event| {
                         handle.update(move |w, tx| w.receive(event, tx));
@@ -187,10 +176,6 @@ impl Window {
         let opened = opening.is_some() && opening == self.chat.selected;
         if opened || configured {
             self.copied_path = false;
-            self.archived = self
-                .chat
-                .current()
-                .is_some_and(|t| t.session.setup.archived);
             self.details = false;
         }
         if opened || self.input.text.as_str() != self.chat.draft {
@@ -199,6 +184,14 @@ impl Window {
         // A late Open must not undo a newer Find shortcut or swallow its text.
         let keep_search = opened && std::mem::take(&mut self.find_on_open);
         if opened {
+            // The archive progress view replaces the editor. Its worker can
+            // still be mounting the new composer when Open requests focus.
+            self.focus_on_mount = !keep_search
+                && view::editable(self)
+                && self
+                    .regions
+                    .get("Composer")
+                    .is_some_and(|v| !v.has_editor());
             self.chat.close_browser();
             self.choosing = false;
             if !keep_search {
@@ -218,7 +211,6 @@ impl Window {
                 &self.chat,
                 &self.search.text,
                 self.choosing,
-                self.archived,
                 catalog,
                 changed,
             );
@@ -254,7 +246,8 @@ impl Window {
             tx.instant();
             return;
         }
-        if !self.chat.online() {
+        // With no selection the welcome screen can still open a local folder.
+        if !self.chat.hosts.first().is_some_and(|h| h.online) {
             return;
         }
         if self.chat.folder.as_os_str().is_empty() {

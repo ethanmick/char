@@ -98,7 +98,7 @@ fn background_preview_refreshes_through_cached_containers_without_worker_traffic
     let id = w.chat.threads[0].id;
     let (tx, rx) = mpsc::channel();
     w.sidebar.sender = Some(tx);
-    w.sidebar.sync(&w.chat, "", false, false, true, None);
+    w.sidebar.sync(&w.chat, "", false, true, None);
     let Message::Update(initial) = rx.recv().unwrap() else {
         panic!()
     };

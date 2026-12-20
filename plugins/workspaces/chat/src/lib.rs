@@ -193,13 +193,17 @@ impl Chat {
             self.focus = None;
         }
         if self.selected.is_some_and(|id| id.runtime == runtime) {
-            self.selected = None;
-            self.items.clear();
-            self.draft.clear();
-            self.folder.clear();
-            self.older = false;
+            self.clear_selection();
         }
         self.close_browser();
+    }
+    fn clear_selection(&mut self) {
+        self.selected = None;
+        self.items.clear();
+        self.draft.clear();
+        self.folder.clear();
+        self.worktree = None;
+        self.older = false;
     }
     pub fn browse(&mut self, runtime: RuntimeId, path: Option<PathBuf>) {
         let token = Uuid::new_v4();
@@ -387,6 +391,24 @@ impl Chat {
     pub fn create(&mut self, w: WorkspaceRef) {
         self.open(w.runtime, Action::New(w));
     }
+    // Only follow an archive confirmed for this view. Another host may already
+    // be opening, and a managed checkout may have just been removed.
+    fn after_archive(&mut self, id: SessionRef) {
+        if self.selected != Some(id) || self.focus.is_some() || self.folder.as_os_str().is_empty() {
+            return;
+        }
+        if let Some(ws) = self
+            .host()
+            .and_then(|h| h.workspaces.iter().find(|w| w.path == self.folder))
+        {
+            self.create(ws.id);
+        } else {
+            self.open(id.runtime, Action::Folder(id.runtime, self.folder.clone()));
+        }
+        if self.focus.is_none() {
+            self.clear_selection();
+        }
+    }
     pub fn earlier(&mut self) {
         if self.online()
             && self.older
@@ -472,6 +494,9 @@ impl Chat {
         );
     }
     pub fn progress(&self) -> Option<&'static str> {
+        if self.loading() && self.current().is_some_and(|t| t.session.setup.archived) {
+            return Some("Opening chat…");
+        }
         self.pending.get(&self.selected?)?.progress
     }
     pub fn configure(&mut self, value: String) {
@@ -630,10 +655,20 @@ impl Chat {
                 }
                 // A gap can swallow a command's notice even while its host
                 // is in the background. Release only acknowledged commands.
-                if let Some(id) = self.pending.iter().find_map(|(id, p)| {
-                    (id.runtime == runtime && p.revision.is_some()).then_some(*id)
-                }) {
+                if let Some((id, revision)) = self
+                    .pending
+                    .iter()
+                    .find_map(|(id, p)| (id.runtime == runtime).then_some((*id, p.revision?)))
+                {
                     self.cancel_pending(id);
+                    if self.selected == Some(id)
+                        && self.current().is_some_and(|t| {
+                            t.session.setup.archived && t.session.revision == revision
+                        })
+                    {
+                        self.after_archive(id);
+                        return;
+                    }
                 }
                 if let Some(id) = self.selected.filter(|id| id.runtime == runtime) {
                     self.open(runtime, Action::Select(id));
@@ -657,6 +692,9 @@ impl Chat {
                 self.opening.remove(&runtime);
                 if self.focus == Some(runtime) {
                     self.focus = None;
+                    if self.current().is_some_and(|t| t.session.setup.archived) {
+                        self.clear_selection();
+                    }
                 }
                 for id in self
                     .pending
@@ -684,6 +722,14 @@ impl Chat {
                     return;
                 }
                 self.focus = None;
+                if self.selected.is_none()
+                    && self
+                        .global
+                        .as_ref()
+                        .is_some_and(|e| e.site == "host.workspace")
+                {
+                    self.global = None;
+                }
                 self.selected = Some(id);
                 self.unread.remove(&id);
                 self.worktree = s.worktree.map(|p| *p);
@@ -732,6 +778,12 @@ impl Chat {
                 self.opening.remove(&runtime);
                 if self.focus == Some(runtime) {
                     self.focus = None;
+                    // The archive already succeeded. Return to the workspace
+                    // chooser instead of reopening a read-only transcript.
+                    if self.current().is_some_and(|t| t.session.setup.archived) {
+                        self.clear_selection();
+                        error.message = format!("Chat archived. {}", error.message);
+                    }
                     if let Some(host) = self.hosts.iter().find(|h| h.id == runtime) {
                         error.message = format!("{} · {}", host.name, error.message);
                     }
@@ -761,10 +813,13 @@ impl Chat {
                 {
                     self.unread.insert(id);
                 }
-                if self.pending.get(&id).and_then(|p| p.revision) == Some(session.revision)
-                    && let Some(next) = self.pending.remove(&id).and_then(|p| p.next)
-                {
+                let confirmed =
+                    self.pending.get(&id).and_then(|p| p.revision) == Some(session.revision);
+                if confirmed && let Some(next) = self.pending.remove(&id).and_then(|p| p.next) {
                     self.save(id, session.guard.draft, next);
+                }
+                if confirmed && session.setup.archived {
+                    self.after_archive(id);
                 }
                 if visible {
                     if let Some(text) = draft
@@ -788,8 +843,14 @@ impl Chat {
                             item.info.updated_ms = session.updated_ms;
                         }
                         char_client::append_timed(&mut self.items, &c, turn, session.updated_ms);
-                        if let Change::Failed(error) | Change::CleanupFailed(error) = c {
-                            self.errors.insert(id, error);
+                        match c {
+                            // Cleanup can fail after the archive has committed.
+                            // Keep the notice visible in the new chat.
+                            Change::CleanupFailed(error) if confirmed => self.global = Some(error),
+                            Change::Failed(error) | Change::CleanupFailed(error) => {
+                                self.errors.insert(id, error);
+                            }
+                            _ => {}
                         }
                     }
                 }

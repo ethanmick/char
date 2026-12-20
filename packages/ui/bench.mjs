@@ -68,7 +68,7 @@ for (const size of sizes) {
   assert(Number.isSafeInteger(size) && size >= 2, "Each size must be an integer of at least two sessions");
   const rows = Array.from({ length: size }, (_, i) => ({
     id: "00000000-0000-0000-0000-000000000001-" + i, title: "Chat " + i,
-    host: host.id, workspace: "Project", activity: "idle", unread: false, matchesDraft: false, archived: false,
+    host: host.id, workspace: "Project", activity: "idle", unread: false, matchesDraft: false,
   }));
   for (const [name, source] of layouts) {
     const result = await benchmark(name, source, rows, host);

@@ -11,7 +11,6 @@ pub struct Projection {
     selected: Option<SessionRef>,
     multi: bool,
     choosing: bool,
-    archived: bool,
     query: String,
     has_draft: bool,
     browsing: Option<RuntimeId>,
@@ -20,6 +19,9 @@ pub struct Projection {
 fn summary(chat: &Chat, thread: &Thread, query: &str) -> Option<Value> {
     let id = thread.id;
     let s = &thread.session;
+    if s.setup.archived {
+        return None;
+    }
     let mut title = thread.title();
     let mut matches_draft = false;
     // SQLite synthesizes a live preview for unsent drafts. The native editor
@@ -66,7 +68,7 @@ fn summary(chat: &Chat, thread: &Thread, query: &str) -> Option<Value> {
     };
     Some(json!({"id":id.to_string(),"title":title,"host":id.runtime,
         "project": project, "projectName": project_name, "created": s.id, "recent": s.updated_ms,
-        "harness":s.harness,"matchesDraft":matches_draft,"archived":s.setup.archived,"workspace":workspace,"activity":activity,"unread":chat.unread.contains(&id)}))
+        "harness":s.harness,"matchesDraft":matches_draft,"workspace":workspace,"activity":activity,"unread":chat.unread.contains(&id)}))
 }
 
 impl Projection {
@@ -75,7 +77,6 @@ impl Projection {
         chat: &Chat,
         query: &str,
         choosing: bool,
-        archived: bool,
         catalog: bool,
         changed: Option<SessionRef>,
     ) -> Option<Value> {
@@ -89,7 +90,6 @@ impl Projection {
             && changed.is_none()
             && self.query == query
             && self.choosing == choosing
-            && self.archived == archived
             && self.selected == chat.selected
             && self.has_draft != chat.draft.is_empty()
         {
@@ -109,10 +109,6 @@ impl Projection {
         if picker_changed {
             self.choosing = choosing;
             delta["choosing"] = json!(choosing);
-        }
-        if self.archived != archived {
-            self.archived = archived;
-            delta["archived"] = json!(archived);
         }
         if self.multi != chat.multi() {
             self.multi = chat.multi();

@@ -43,16 +43,6 @@ export function components(useSelected, api = {}) {
       </Pressable>}
     </Row>;
   }
-  function ArchiveFilter() {
-    const { archived } = useSidebar();
-    return <Row px={10} pt={10}>
-      <Text weight={560} size={12}>{archived ? "Archived" : "Chats"}</Text>
-      <Spacer />
-      <Pressable command="archive-filter" label={archived ? "Show chats" : "Show archived chats"} width={32}>
-        <Icon name={archived ? "chat" : "archive"} />
-      </Pressable>
-    </Row>;
-  }
   function Heading() {
     return <Text variant="heading">Chats</Text>;
   }
@@ -273,17 +263,16 @@ export function components(useSelected, api = {}) {
     const New = part("NewChat", parts.NewChat ?? NewChat);
     const Picker = part("WorkspacePicker", parts.WorkspacePicker ?? WorkspacePicker);
     const Search = part("SearchField", parts.SearchField ?? SearchField);
-    const Filter = part("ArchiveFilter", parts.ArchiveFilter ?? ArchiveFilter);
     const List = part("SessionList", parts.SessionList ?? SessionList);
     const Title = part("Heading", parts.Heading ?? Heading);
     const Bottom = part("Footer", parts.Footer ?? Footer);
-    const { multi, hosts, choosing, archived, hasArchived } = props;
+    const { multi, hosts, choosing } = props;
     return <Parts.Provider value={parts}><Sidebar>
       {(multi || hosts[0]?.online) && <New />}
       <Slot name="sidebar.actions" />
       {choosing ? <Picker /> : <>
         <Search />
-        {archived || hasArchived ? <Filter /> : !multi && <Title />}
+        {!multi && <Title />}
         <Slot name="sidebar.pinned" />
         <List {...props} rowHeight={rowHeight} />
       </>}
@@ -293,6 +282,6 @@ export function components(useSelected, api = {}) {
   }
   const ui = { Sidebar, Box, Row, Column, Spacer, Text, Icon, Pressable, Button, ScrollView, VirtualList,
     ChatSidebar, SessionList, SessionRow, SessionTitle, SessionStatus, HostRow, GroupHeader, Footer, Heading, NewChat,
-    SearchInput, SearchField, ArchiveFilter, WorkspacePicker, WorkspaceRow, BrowseButton, FolderBrowser: Browser, useSelected, useSidebar };
+    SearchInput, SearchField, WorkspacePicker, WorkspaceRow, BrowseButton, FolderBrowser: Browser, useSelected, useSidebar };
   return { ui, State };
 }

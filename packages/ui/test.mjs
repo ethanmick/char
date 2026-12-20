@@ -115,21 +115,15 @@ assert.equal(flip({click:first.id}).find(o=>o.op==="text").text, "0 on");
 assert.equal(flip({order:["1","0"]})[0].op, "move");
 assert.equal(flip({click:first.id}).find(o=>o.op==="text").text, "0 off");
 
-// Both bundled layouts respect the native archive selection, even if the
-// current session is being moved between the two lists during an update.
+// The native sidebar removes archived sessions from the order. Both layouts
+// must drop the selected row and keep the remaining chats searchable.
 for (const file of ["../../plugins/workspaces/chat/src/Sidebar.tsx", "Grouped.tsx"]) {
   const render = mount(file);
-  const initial = render({
-    hosts: data.hosts, selected: "0",
-    upsert: [sessions[0], { ...sessions[1], archived: true }],
-  });
-  assert.ok(initial.some(op => op.command === "archive-filter"));
-  assert.deepEqual(plain(entries(initial).map(op => op.target)), ["0"]);
-  const archived = render({ archived: true });
-  assert.deepEqual(plain(entries(archived).map(op => op.target)), ["1"]);
-  const restored = render({ archived: false, upsert: [sessions[1]] });
-  const filter = initial.find(b => b.command === "archive-filter");
-  const parent = initial.find(n => n.op === "insert" && n.id === filter.id).parent;
-  assert.ok(restored.some(op => op.op === "remove" && op.id === parent));
+  const initial = render({ hosts: data.hosts, selected: "0", upsert: sessions.slice(0, 2) });
+  assert.deepEqual(plain(entries(initial).map(op => op.target)), ["0", "1"]);
+  const removed = render({ order: ["1"] });
+  assert.ok(removed.some(op => op.op === "remove"));
+  render({ query: "Chat 0" });
+  assert.deepEqual(plain(entries(render({ query: "" })).map(op => op.target)), ["1"]);
 }
 console.log("1,000 sessions: composition, rename, selection, move, search, no-op, callbacks and archive passed");
