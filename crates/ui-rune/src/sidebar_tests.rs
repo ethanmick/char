@@ -642,19 +642,23 @@ fn folder_popover_tracks_a_cached_custom_trigger_and_survives_its_removal() {
     assert_eq!(popup.rect, before);
 }
 
+fn folder_button() -> Widget {
+    Widget::Pressable {
+        command: Some(Command::Folder),
+        target: None,
+        label: Some("Choose folder".into()),
+        active: false,
+        disabled: false,
+    }
+}
+
 fn mount_folder_trigger(w: &mut Window) {
     mount_sidebar(
         w,
         [
             Widget::Sidebar,
             Widget::Box { direction: None },
-            Widget::Pressable {
-                command: Some(Command::Folder),
-                target: None,
-                label: Some("Choose folder".into()),
-                active: false,
-                disabled: false,
-            },
+            folder_button(),
             Widget::Text {
                 text: "Choose folder".into(),
                 target: None,
@@ -697,5 +701,76 @@ fn shortcut_adopts_a_late_trigger_and_navigation_keeps_its_position() {
             .unwrap();
         assert!((popup.rect[0] - x).abs() < 1., "{key}: {:?}", popup.rect);
         assert!((popup.rect[1] - y).abs() < 1., "{key}: {:?}", popup.rect);
+    }
+}
+
+#[test]
+fn only_keyboard_opens_follow_a_late_composer_trigger() {
+    for clicked in [false, true] {
+        let mut w = window(session_data("Chat"));
+        w.sidebar.name = "Sidebar";
+        mount_folder_trigger(&mut w);
+        let mut rt = Runtime::new(w, view::render, (1100., 760.), Env::new(true, 1.));
+        rt.frame(0.);
+        if clicked {
+            rt.click("Sidebar-3");
+        } else {
+            rt.update(|w, tx| assert!(w.key(&Key::Command('o').into(), tx)));
+        }
+        rt.frame(0.4);
+        rt.update(|w, _| {
+            let mut composer = View {
+                name: "Composer",
+                ..Default::default()
+            };
+            let mut trigger = Component {
+                kind: folder_button(),
+                style: Style::default(),
+            };
+            trigger.style.control = Some("folder".into());
+            assert!(composer.apply(Batch {
+                shortcuts: vec![],
+                generation: 1,
+                mount: true,
+                accepted: mpsc::channel().0,
+                ops: vec![
+                    Op::Create {
+                        id: 1,
+                        node: Component {
+                            kind: Widget::Region,
+                            style: Style::default()
+                        }
+                    },
+                    Op::Insert {
+                        parent: 0,
+                        id: 1,
+                        index: None
+                    },
+                    Op::Create {
+                        id: 2,
+                        node: trigger
+                    },
+                    Op::Insert {
+                        parent: 1,
+                        id: 2,
+                        index: None
+                    },
+                ],
+            }));
+            w.regions.insert("Composer", composer);
+        });
+        rt.frame(0.4);
+        rt.frame(0.4);
+        let elements = rt.elements();
+        let el = |key| {
+            elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap()
+        };
+        assert_eq!(el("Sidebar-3").expanded, Some(clicked));
+        assert_eq!(el("folder").expanded, Some(!clicked));
+        let owner = if clicked { "Sidebar-3" } else { "folder" };
+        assert!((el("folder-picker").rect[0] - el(owner).rect[0]).abs() < 1.);
     }
 }

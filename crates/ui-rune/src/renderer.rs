@@ -1030,7 +1030,7 @@ fn cached(w: &Window, t: &Theme, side: &View, id: NodeId, selected: bool, width:
                         // Prefer the composer for keyboard opens. A click overrides
                         // this default and owns the popover until it closes.
                         if !disabled
-                            && (trigger.is_none() || (w.picker.is_none() && key == "folder"))
+                            && (trigger.is_none() || (!w.folder_clicked && key == "folder"))
                         {
                             *trigger = Some(key.clone());
                         }
@@ -1071,7 +1071,10 @@ fn cached(w: &Window, t: &Theme, side: &View, id: NodeId, selected: bool, width:
                             && (region == "Sidebar"
                                 || binding == w.pane(&pane).and_then(Window::binding))
                         {
-                            if let Some(key) = &trigger {
+                            if let Some(key) = &trigger
+                                && !w.customizing
+                            {
+                                w.folder_clicked = true;
                                 *w.folder_trigger.get_mut() = Some(key.clone());
                             }
                             dispatch(w, tx, action, &target)

@@ -22,6 +22,7 @@ pub(super) enum Picker {
 impl Window {
     pub(super) fn close_picker(&mut self) {
         self.picker = None;
+        self.folder_clicked = false;
         self.picker_rect.set(None);
         self.choice_error = None;
         self.chat.close_browser();

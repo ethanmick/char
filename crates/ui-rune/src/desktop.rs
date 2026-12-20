@@ -55,6 +55,7 @@ pub struct Window {
     drawer: bool,
     picker: Option<picker::Picker>,
     folder_trigger: std::cell::RefCell<Option<String>>,
+    folder_clicked: bool,
     picker_rect: Cell<Option<[f32; 4]>>,
     // A rejected choice can cover a browser that is still receiving listings.
     choice_error: Option<(Failure, bool)>,
