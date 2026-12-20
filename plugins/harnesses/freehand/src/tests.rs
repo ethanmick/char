@@ -294,19 +294,24 @@ fn overflow_only_compacts_older_items_without_exposing_summary_as_reply() {
         vec![
             answer(),
             json!({"error":{"code":"context_length_exceeded"}}),
+            summary.clone(),
             summary,
             answer(),
         ],
     );
     let id = rt.create_in(ID, "test", Some(tmp.path())).unwrap().id;
-    start(&mut rt, id, "first user task");
+    start(&mut rt, id, &"♥".repeat(300_000));
     finish(&mut rt);
-    start(&mut rt, id, &"x".repeat(81000));
+    start(&mut rt, id, "keep this request");
     finish(&mut rt);
     let req = server.join().unwrap();
     assert_eq!(req[2]["tools"], json!([]));
-    assert!(req[3]["input"].to_string().contains("summary only"));
-    assert!(req[3]["input"].to_string().contains(&"x".repeat(81000)));
+    assert_eq!(req[3]["tools"], json!([]));
+    for r in &req[2..4] {
+        assert!(r["input"][0]["content"][0]["text"].as_str().unwrap().len() <= 640_000);
+    }
+    assert!(req[4]["input"].to_string().contains("summary only"));
+    assert!(req[4]["input"].to_string().contains("keep this request"));
     assert!(
         !rt.history(id, None, 100)
             .unwrap()
@@ -391,4 +396,42 @@ fn streamed_text_is_not_duplicated_and_late_steering_gets_another_call() {
         .map(|i| i.text)
         .collect();
     assert_eq!(versions, ["Finished", "Finished"]);
+}
+
+#[test]
+fn stop_preserves_steering_and_adopts_edits_alongside_pending_tool() {
+    let tmp = tempfile::tempdir().unwrap();
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut rt = mock(tmp.path(), &l);
+    let server = server(l.try_clone().unwrap(), vec![shell("sleep 5", 30), answer()]);
+    let id = rt.create_in(ID, "test", Some(tmp.path())).unwrap().id;
+    start(&mut rt, id, "original text");
+    drive(
+        &mut rt,
+        |_, c| matches!(c,Change::Tool(t) if t.phase==ToolPhase::Running),
+    );
+    rt.dispatch(id, Command::Steer("pending correction".into()))
+        .unwrap();
+    rt.dispatch(id, Command::Stop).unwrap();
+    let history = rt.history(id, None, 20).unwrap();
+    assert!(history.iter().any(|i| {
+        i.info
+            .tool
+            .as_ref()
+            .is_some_and(|t| t.phase == ToolPhase::Interrupted)
+    }));
+    let file = tmp.path().join(format!("sessions/{id}/transcript.json"));
+    fs::write(
+        file,
+        r#"{"items":[{"role":"user","content":"edited after stop"}]}"#,
+    )
+    .unwrap();
+    start(&mut rt, id, "resume");
+    finish(&mut rt);
+    let req = server.join().unwrap();
+    let last = req[1]["input"].to_string();
+    assert_eq!(last.matches("pending correction").count(), 1);
+    assert!(!last.contains("original text"));
+    assert!(last.contains("edited after stop"));
+    assert!(last.contains("outcome is unknown"));
 }

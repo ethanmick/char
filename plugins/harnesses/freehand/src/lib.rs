@@ -188,6 +188,15 @@ struct Loop {
 impl Run for Loop {
     fn recover(&mut self, store: &dyn char_core::Storage, id: i64) -> Result<()> {
         let job = self.job.as_mut().unwrap();
+        // A stop leaves the session idle, but the last status still marks
+        // a turn whose queued corrections may not have reached the model.
+        if !store
+            .history(id, None, 1)?
+            .last()
+            .is_some_and(|item| item.kind == char_api::Kind::Status)
+        {
+            return Ok(());
+        }
         let mut before = None;
         'pages: loop {
             let page = store.history(id, before, 32)?;
@@ -333,7 +342,7 @@ impl Job {
             .settings
             .prompt
             .replace("{transcript_path}", &path.to_string_lossy());
-        ctx.resume(&path, !self.recovered.is_empty())?;
+        ctx.resume(&path)?;
         for (index, (run, text)) in self.recovered.iter().enumerate() {
             if *run != Some(ctx.run) || index >= ctx.steered {
                 ctx.user(text)
@@ -342,8 +351,7 @@ impl Job {
         ctx.run = self.run;
         ctx.steered = 0;
         ctx.user(&self.input);
-        ctx.publish(&path)?;
-        self.checkpoint(&ctx)?;
+        ctx.publish(self, &path)?;
         let mut compacted = false;
         loop {
             let start = Instant::now();
@@ -354,8 +362,7 @@ impl Job {
                         "freehand.responses.invalid" | "freehand.responses.overflow"
                     ) && ctx.restore() =>
                 {
-                    ctx.publish(&path)?;
-                    self.checkpoint(&ctx)?;
+                    ctx.publish(self, &path)?;
                     if compacted {
                         return Err(e);
                     }
@@ -366,16 +373,14 @@ impl Job {
                         return Err(e);
                     }
                     compacted = true;
-                    ctx.publish(&path)?;
-                    self.checkpoint(&ctx)?;
+                    ctx.publish(self, &path)?;
                     continue;
                 }
                 r => r?,
             };
             compacted = false;
             let more = ctx.accept(self, resp, &path, start)?;
-            ctx.publish(&path)?;
-            self.checkpoint(&ctx)?;
+            ctx.publish(self, &path)?;
             let (tx, rx) = mpsc::channel();
             self.tx.send(Event::Next(more, tx)).map_err(|_| stopped())?;
             let Ok(pending) = rx.recv() else {
@@ -386,8 +391,7 @@ impl Job {
                     ctx.user(&text);
                     ctx.steered += 1;
                 }
-                ctx.publish(&path)?;
-                self.checkpoint(&ctx)?;
+                ctx.publish(self, &path)?;
             }
         }
     }

@@ -18,6 +18,7 @@ pub(super) struct Panel {
     key: TextEdit,
     email: Option<String>,
     has_key: bool,
+    accounts: Vec<(String, String)>,
     busy: Option<&'static str>,
     cancel: Arc<AtomicBool>,
     error: Option<Failure>,
@@ -31,7 +32,7 @@ impl Drop for Panel {
 }
 enum Action {
     Load,
-    Login,
+    Login(Option<String>),
     Logout,
     Save,
     RemoveKey,
@@ -73,6 +74,7 @@ impl Window {
             key: TextEdit::new("").secure(),
             email: None,
             has_key: false,
+            accounts: vec![],
             cancel: Arc::default(),
             busy: None,
             error: None,
@@ -92,7 +94,7 @@ impl Window {
         p.error = None;
         p.details = false;
         p.busy = Some(match action {
-            Action::Login => "Continue in your browser…",
+            Action::Login(_) => "Continue in your browser…",
             Action::Load => "Checking account…",
             Action::Logout => "Signing out…",
             Action::Save => "Saving…",
@@ -112,8 +114,8 @@ impl Window {
         thread::spawn(move || {
             let run = || -> Result<_> {
                 match action {
-                    Action::Login => {
-                        auth::login(&dir, &cancel)?;
+                    Action::Login(ref choice) => {
+                        auth::login(&dir, &cancel, choice.as_deref())?;
                     }
                     Action::Logout => auth::sign_out(&dir)?,
                     Action::RemoveKey => auth::set_key(&dir, "")?,
@@ -121,7 +123,7 @@ impl Window {
                         if settings.mode == Mode::Api {
                             if !key.trim().is_empty() {
                                 auth::set_key(&dir, &key)?
-                            } else if !auth::account(&dir)?.1 {
+                            } else if !auth::account(&dir)?.has_key {
                                 return Err(Failure::new(
                                     "freehand.settings.api",
                                     "Enter an OpenAI API key to use API credits.",
@@ -144,10 +146,11 @@ impl Window {
                 panel.busy = None;
                 match result {
                     Err(e) => panel.error = Some(e),
-                    Ok((email, stored)) => {
-                        panel.email = email;
-                        panel.has_key = stored;
-                        panel.connected = matches!(action, Action::Login);
+                    Ok(account) => {
+                        panel.email = account.email;
+                        panel.has_key = account.has_key;
+                        panel.accounts = account.choices;
+                        panel.connected = matches!(action, Action::Login(_));
                         if matches!(action, Action::Save) {
                             w.close_settings(tx)
                         }
@@ -216,7 +219,29 @@ impl Panel {
                 provider = provider.child(
                     button("login", "Continue with ChatGPT")
                         .fill(t.soft)
-                        .on_press(|w: &mut Window| w.account_action(Action::Login)),
+                        .on_press(|w: &mut Window, tx: &mut Tx| {
+                            let Some(p) = w.settings.as_ref() else { return };
+                            if p.accounts.is_empty() {
+                                w.account_action(Action::Login(None));
+                            } else {
+                                let mut options = p.accounts.clone();
+                                options.push(("new".into(), "Use another account…".into()));
+                                let cancel = p.cancel.clone();
+                                tx.popup_menu(
+                                    rune::PopupMenu::picker(options, ""),
+                                    "login",
+                                    move |w: &mut Window, picked, _| {
+                                        if let Some(choice) = picked
+                                            && !cancel.load(Ordering::Relaxed)
+                                        {
+                                            w.account_action(Action::Login(Some(
+                                                choice.to_owned(),
+                                            )));
+                                        }
+                                    },
+                                );
+                            }
+                        }),
                 )
             }
         } else {

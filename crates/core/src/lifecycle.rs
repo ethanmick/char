@@ -222,7 +222,7 @@ impl<S: Storage> Runtime<S> {
             let mut run = self
                 .harness(&session.harness)?
                 .prepare(&session, input, archive)?;
-            if session.activity == Activity::Interrupted {
+            if !fresh {
                 run.recover(&self.store, session.id)?;
             }
             let rev = self.store.write(

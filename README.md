@@ -72,7 +72,11 @@ access files outside the project. A worktree provides no security boundary.
 For a terminal session, use `char freehand login` on the runtime Mac, start
 `char`, then type `/freehand`. Use `char freehand logout` to disconnect.
 `char freehand api-key` reads one key from piped standard input and selects
-API billing. Credentials live in the macOS login Keychain or an owner-only
+API billing. After signing out, choose a saved account or **Use another
+account** at your next login. In the CLI, use `char freehand login new`
+for a new account, or `char freehand accounts` and then
+`char freehand login ACCOUNT_ID` for an existing registration.
+Credentials live in the macOS login Keychain or an owner-only
 file on other Unix hosts. Configure each runtime on its own host.
 
 The [Rust plugin](plugins/harnesses/freehand) keeps its working files in

@@ -789,7 +789,8 @@ fn run() -> Result<ExitCode> {
                 println!("Char · Codex and Freehand
 
 char [--home DIR] [--share | --attach | --host NAME] [--workspace PATH_OR_ID] [--session ID] [--details]
-char freehand login|logout|api-key [--home DIR]
+char freehand login [new|ACCOUNT_ID] [--home DIR]
+char freehand accounts|logout|api-key [--home DIR]
 char serve [--home DIR] [--share]
 char bind --session ID --workspace ABSOLUTE_PATH [--home DIR]
 char bridge [--home DIR]
@@ -842,19 +843,31 @@ char workspaces [--host NAME]
                 format!("Execute {desktop}: {error}"),
             ));
         }
-        ["freehand", action] if opts.host.is_none() && !opts.attach => {
+        ["freehand", action, extra @ ..]
+            if opts.host.is_none()
+                && !opts.attach
+                && (extra.is_empty() || (*action == "login" && extra.len() == 1)) =>
+        {
             use char_freehand::{Mode, Settings, auth};
             let dir = home.join("freehand");
             let mut settings = Settings::load(&dir)?;
             match *action {
                 "login" => {
-                    println!("Continue with ChatGPT in your browser.");
-                    auth::login(&dir, &std::sync::atomic::AtomicBool::new(false))?;
+                    auth::login(
+                        &dir,
+                        &std::sync::atomic::AtomicBool::new(false),
+                        extra.first().copied(),
+                    )?;
                     settings.mode = Mode::ChatGPT;
                     settings.save(&dir)?;
                     println!(
                         "Using ChatGPT plan. Manage usage at https://chatgpt.com/settings/usage"
                     );
+                }
+                "accounts" => {
+                    for (id, label) in auth::account(&dir)?.choices {
+                        println!("{id}  {label}");
+                    }
                 }
                 "logout" => auth::sign_out(&dir)?,
                 "api-key" if !io::stdin().is_terminal() => {

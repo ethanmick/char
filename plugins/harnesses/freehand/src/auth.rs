@@ -17,7 +17,7 @@ const DYNAMIC: &str = "dynamic_agent_client";
 const PLAN: &str = "chatgpt.tokens.use.direct";
 const RESOURCE: &str = "https://api.openai.com/v1";
 const TOKEN: &str = "https://auth.openai.com/api/accounts/oauth/token";
-const LOGIN: &str = "Connect your ChatGPT plan in Freehand settings, then try again.";
+const LOGIN: &str = "ChatGPT didn’t connect. Sign in again and allow Char to use your plan.";
 fn auth(e: impl ToString) -> Failure {
     Failure::new("freehand.chatgpt.sign_in", LOGIN, e)
 }
@@ -52,6 +52,76 @@ struct Credentials {
     expiry: u64,
     scopes: String,
     api_key: String,
+    // Keep issued registrations for later sign-ins, without inactive tokens.
+    #[serde(default)]
+    registrations: std::collections::BTreeMap<String, Registration>,
+}
+#[derive(Serialize, Deserialize)]
+struct Registration {
+    subject: String,
+    email: String,
+}
+
+pub struct Account {
+    pub email: Option<String>,
+    pub has_key: bool,
+    pub choices: Vec<(String, String)>,
+}
+
+impl Credentials {
+    fn select(&self, choice: Option<&str>) -> Result<String> {
+        match choice {
+            None => Ok(self.client_id.clone()),
+            Some("new") => Ok(String::new()),
+            Some(id) if self.registrations.contains_key(id) => Ok(id.to_owned()),
+            _ => Err(Failure::new(
+                "freehand.chatgpt.registration",
+                "Char couldn’t find that account. Run `char freehand accounts` to list saved IDs or `char freehand login new` to add one.",
+                "Select ChatGPT registration: unknown client_id",
+            )),
+        }
+    }
+    fn activate(
+        &mut self,
+        id: String,
+        claims: &Value,
+        token: &Value,
+        catalog: &Value,
+    ) -> Result<()> {
+        let subject = field(claims, "sub")?;
+        if self
+            .registrations
+            .get(&id)
+            .is_some_and(|r| r.subject != subject)
+        {
+            return Err(auth(
+                "the returned identity differs from the selected registration",
+            ));
+        }
+        if !catalog["models"]
+            .as_array()
+            .is_some_and(|models| models.iter().any(|m| m["slug"] == MODEL))
+        {
+            return Err(Failure::new(
+                "freehand.chatgpt.models",
+                "This account doesn’t list Astra 6.3. Check your plan access or choose another account.",
+                "GET /v1/models omitted gpt-6.3-astra",
+            ));
+        }
+        self.scopes.clear();
+        apply(self, token)?;
+        self.client_id = id.clone();
+        self.subject = subject.into();
+        self.email = claims["email"].as_str().unwrap_or("ChatGPT").into();
+        self.registrations.insert(
+            id,
+            Registration {
+                subject: self.subject.clone(),
+                email: self.email.clone(),
+            },
+        );
+        Ok(())
+    }
 }
 #[cfg(all(target_os = "macos", not(test)))]
 fn vault(home: &Path, data: Option<&[u8]>) -> Result<Vec<u8>> {
@@ -98,7 +168,16 @@ fn load(home: &Path) -> Result<Credentials> {
     if bytes.is_empty() {
         Ok(Credentials::default())
     } else {
-        serde_json::from_slice(&bytes).map_err(auth)
+        let mut c: Credentials = serde_json::from_slice(&bytes).map_err(auth)?;
+        if !c.client_id.is_empty() {
+            c.registrations
+                .entry(c.client_id.clone())
+                .or_insert_with(|| Registration {
+                    subject: c.subject.clone(),
+                    email: c.email.clone(),
+                });
+        }
+        Ok(c)
     }
 }
 fn save(home: &Path, c: &Credentials) -> Result<()> {
@@ -144,13 +223,29 @@ pub fn set_key(home: &Path, key: &str) -> Result<()> {
     c.api_key = key.trim().into();
     save(home, &c)
 }
-pub fn account(home: &Path) -> Result<(Option<String>, bool)> {
+pub fn account(home: &Path) -> Result<Account> {
     let _lock = lock(home)?;
     let c = load(home)?;
-    Ok((
-        (!c.refresh.is_empty()).then_some(c.email),
-        !c.api_key.is_empty(),
-    ))
+    let choices = c
+        .registrations
+        .into_iter()
+        .map(|(id, r)| {
+            let suffix = id
+                .chars()
+                .rev()
+                .take(6)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<String>();
+            (id, format!("{} · {}", r.email, suffix))
+        })
+        .collect();
+    Ok(Account {
+        email: (!c.refresh.is_empty()).then_some(c.email),
+        has_key: !c.api_key.is_empty(),
+        choices,
+    })
 }
 fn exchange(form: &[(&str, &str)]) -> Result<Value> {
     let response = client()?.post(TOKEN).form(form).send().map_err(transport)?;
@@ -268,6 +363,13 @@ fn verify(token: &str, id: &str, nonce: &str) -> Result<Value> {
     Ok(claims)
 }
 pub fn open_url(url: &str) -> Result<()> {
+    let failure = |condition: String| {
+        Failure::new(
+            "freehand.browser.open",
+            "Char couldn’t open your browser. Check your default browser and try again.",
+            condition,
+        )
+    };
     let status = std::process::Command::new(if cfg!(target_os = "macos") {
         "open"
     } else {
@@ -275,9 +377,9 @@ pub fn open_url(url: &str) -> Result<()> {
     })
     .arg(url)
     .status()
-    .map_err(auth)?;
+    .map_err(|e| failure(format!("Launch default browser: {e}")))?;
     if !status.success() {
-        return Err(auth("browser launch failed"));
+        return Err(failure(format!("Launch default browser: {status}")));
     }
     Ok(())
 }
@@ -326,8 +428,8 @@ fn callback(
     }
     Err(auth("browser sign-in expired or cancelled"))
 }
-pub fn login(home: &Path, cancel: &AtomicBool) -> Result<String> {
-    let (host_id, previous) = {
+pub fn login(home: &Path, cancel: &AtomicBool, choice: Option<&str>) -> Result<String> {
+    let (host_id, previous, initial) = {
         let _lock = lock(home)?;
         let path = home.join("host-id");
         let mut host = String::from_utf8(read(&path)?).map_err(auth)?;
@@ -335,7 +437,8 @@ pub fn login(home: &Path, cancel: &AtomicBool) -> Result<String> {
             host = char_api::client::Uuid::new_v4().urn().to_string();
             atomic(&path, host.as_bytes())?
         }
-        (host, load(home)?.client_id)
+        let c = load(home)?;
+        (host, c.select(choice)?, (c.client_id, c.refresh))
     };
     let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(auth)?;
     let redirect = format!(
@@ -392,37 +495,24 @@ pub fn login(home: &Path, cancel: &AtomicBool) -> Result<String> {
         ("resource", RESOURCE),
     ])?;
     let claims = verify(field(&v, "id_token")?, &id, &nonce)?;
-    let subject = field(&claims, "sub")?;
-    let _lock = lock(home)?;
-    let mut c = load(home)?;
-    if cancel.load(Ordering::Relaxed)
-        || c.client_id != previous
-        || (!c.subject.is_empty() && c.subject != subject)
-    {
-        return Err(auth("cancelled or account changed"));
-    }
-    c.client_id = id;
-    c.subject = subject.into();
-    c.email = claims["email"].as_str().unwrap_or("ChatGPT").into();
-    apply(&mut c, &v)?;
-    save(home, &c)?;
-    drop(_lock);
-    // No billable probe. The account-specific catalog can differ from Codex's.
+    // Check plan permission and model eligibility before replacing any account.
+    let mut candidate = Credentials::default();
+    apply(&mut candidate, &v)?;
     let catalog: Value = client()?
         .get(format!("{RESOURCE}/models"))
-        .bearer_auth(&c.access)
+        .bearer_auth(&candidate.access)
         .send()
         .and_then(|r| r.error_for_status()?.json())
         .map_err(transport)?;
-    if let Some(models) = catalog["models"].as_array()
-        && !models.iter().any(|m| m["slug"] == MODEL)
+    let _lock = lock(home)?;
+    let mut c = load(home)?;
+    if cancel.load(Ordering::Relaxed)
+        || (c.client_id.as_str(), c.refresh.as_str()) != (initial.0.as_str(), initial.1.as_str())
     {
-        return Err(Failure::new(
-            "freehand.chatgpt.models",
-            "ChatGPT connected, but this account doesn’t list Astra 6.3. Check your plan access.",
-            "GET /v1/models omitted gpt-6.3-astra",
-        ));
+        return Err(auth("cancelled or account changed"));
     }
+    c.activate(id, &claims, &v, &catalog)?;
+    save(home, &c)?;
     Ok(c.email)
 }
 
@@ -443,6 +533,31 @@ pub(super) fn seed(home: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn registration_switch_requires_eligible_model_and_matching_identity() {
+        let mut c = Credentials::default();
+        assert_eq!(
+            c.select(Some("invalid")).unwrap_err().site,
+            "freehand.chatgpt.registration"
+        );
+        let catalog = json!({"models":[{"slug":MODEL}]});
+        let token = json!({"scope":PLAN,"access_token":"first","refresh_token":"rotating","expires_in":3600});
+        let a = json!({"sub":"a","email":"a@example.com"});
+        let b = json!({"sub":"b","email":"b@example.com"});
+        assert!(
+            c.activate("one".into(), &a, &token, &json!({"models":[]}))
+                .is_err()
+        );
+        assert!(c.refresh.is_empty());
+        c.activate("one".into(), &a, &token, &catalog).unwrap();
+        assert_eq!(c.select(None).unwrap(), "one");
+        assert_eq!(c.select(Some("new")).unwrap(), "");
+        c.activate("two".into(), &b, &token, &catalog).unwrap();
+        assert!(c.activate("one".into(), &b, &token, &catalog).is_err());
+        assert_eq!(c.select(Some("one")).unwrap(), "one");
+        c.activate("one".into(), &a, &token, &catalog).unwrap();
+        assert_eq!(c.subject, "a");
+    }
     #[test]
     fn plan_permission_required_and_rotated_tokens_replace_old() {
         let mut c = Credentials::default();
