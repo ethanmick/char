@@ -205,8 +205,6 @@ impl Window {
             }
             self.details = false;
             self.copied = None;
-            self.expanded.clear();
-            self.disclosure_revision += 1;
             if !keep_search {
                 self.search = TextEdit::new("");
             }

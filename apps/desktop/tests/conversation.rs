@@ -179,3 +179,24 @@ fn swapping_disclosures_with_the_same_open_count_updates_both_rows() {
         1
     );
 }
+
+#[test]
+fn retained_starts_are_historical_and_expand_independently_of_results() {
+    let tree = render(
+        r#"import { Conversation } from "@char/ui";
+        export default () => <Conversation rollup={() => true} />;"#,
+        "tools",
+        vec![json!({"t":0.85,"type":"tap","key":"tool--2","wait_s":4})],
+    );
+    for (key, prefix) in [
+        ("tool--2", "Collapse · Started"),
+        ("tool--3", "Expand · Completed"),
+    ] {
+        assert!(
+            tree.iter()
+                .any(|e| e["key"] == key
+                    && e["label"].as_str().is_some_and(|s| s.starts_with(prefix)))
+        );
+    }
+    assert!(!tree.iter().any(|e| e["text"] == "Simulated output"));
+}

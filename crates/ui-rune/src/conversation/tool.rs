@@ -81,10 +81,19 @@ fn input(tool: &ToolActivity) -> String {
 // turn and harness call ID identify the same disclosure across both events.
 impl Window {
     pub(crate) fn apply_chat_event(&mut self, event: char_chat::Event) {
+        let opening = match &event {
+            char_chat::Event::Open(id, _) => Some(*id),
+            _ => None,
+        };
         let loaded = matches!(event, char_chat::Event::ToolDetails(..));
         let count = self.chat.items.len();
         self.chat.apply(event);
-        if loaded {
+        if opening.is_some() && opening == self.chat.selected {
+            // A fresh snapshot contains previews, even when a bound pane
+            // reconnects to the same session. Reopen details on demand.
+            self.expanded.clear();
+            self.disclosure_revision += 1;
+        } else if loaded {
             self.disclosure_revision += 1;
         } else if self.chat.items.len() == count + 1
             && let (Some(item), Some(session)) = (self.chat.items.last(), self.chat.selected)
@@ -107,7 +116,8 @@ impl Row<'_> {
             let active = self.window.chat.current().is_some_and(|thread| {
                 item.info.turn.is_some() && thread.session.guard.run == item.info.turn
             });
-            let phase = if tool.phase == ToolPhase::Running && !active {
+            let phase = if tool.phase == ToolPhase::Running && !active && !self.entry.retained_start
+            {
                 ToolPhase::Interrupted
             } else {
                 tool.phase
@@ -130,6 +140,11 @@ impl Row<'_> {
             }
         };
         let (status, mark) = match phase {
+            // With rollup disabled the start is a historical event. Its
+            // terminal sibling owns the outcome and the live disclosure.
+            Some(ToolPhase::Running) if self.entry.retained_start => {
+                ("Started", icon(&g::CLOCK, 15.).color(t.muted))
+            }
             Some(ToolPhase::Running) => (
                 "Running",
                 rune_kit_core::Spinner::new()
@@ -144,7 +159,12 @@ impl Row<'_> {
         };
         let session = self.session;
         let pane = self.window.pane_id.clone();
-        let handle = format!("{}/{}", session.unwrap_or_default(), identity(item));
+        let disclosure = if self.entry.retained_start {
+            format!("tool-start-{}", item.id)
+        } else {
+            identity(item)
+        };
+        let handle = format!("{}/{disclosure}", session.unwrap_or_default());
         let open = self.window.expanded.contains(&handle);
         let details = tool.and_then(|tool| tool.details);
         let kind = one_line(kind);

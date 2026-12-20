@@ -13,23 +13,28 @@ use std::{
     sync::Arc,
 };
 
+fn finished_calls(chat: &Chat) -> HashSet<(Option<i64>, &str)> {
+    chat.items
+        .iter()
+        .filter_map(|item| {
+            let tool = item.info.tool.as_deref()?;
+            (tool.phase != ToolPhase::Running && !tool.call_id.is_empty())
+                .then_some((item.info.turn, tool.call_id.as_str()))
+        })
+        .collect()
+}
+
 /// No body, command, path, output or approval content enters the template VM.
 /// Pair only exact IDs in one turn. Text-only historical tool rows stay separate.
 pub(crate) fn metadata(chat: &Chat) -> Value {
     let mut starts = HashMap::new();
-    let mut ended = HashSet::new();
+    let ended = finished_calls(chat);
     for item in &chat.items {
         if matches!(item.kind, Kind::User | Kind::Event)
             && let Some(turn) = item.info.turn
             && item.info.created_ms > 0
         {
             starts.insert(turn, item.info.created_ms);
-        }
-        if let Some(tool) = item.info.tool.as_ref()
-            && tool.phase != ToolPhase::Running
-            && !tool.call_id.is_empty()
-        {
-            ended.insert((item.info.turn, tool.call_id.as_str()));
         }
     }
     let mut result = Vec::with_capacity(chat.items.len());
@@ -93,6 +98,7 @@ struct Entry {
     item: Option<(usize, i64)>,
     body: Value,
     grouped: bool,
+    retained_start: bool,
 }
 #[derive(PartialEq, Eq)]
 struct PlanKey {
@@ -150,6 +156,7 @@ impl Cache {
                     key: name.into(),
                     item: None,
                     grouped: false,
+                    retained_start: false,
                     body,
                 });
             }
@@ -157,6 +164,7 @@ impl Cache {
         if key.older {
             extra(&mut entries, "history", "HistoryLoader");
         }
+        let ended = finished_calls(chat);
         for (index, item) in chat.items.iter().enumerate() {
             let last = index + 1 == chat.items.len();
             if last
@@ -179,6 +187,7 @@ impl Cache {
                         key: group_key.clone(),
                         item: None,
                         grouped: false,
+                        retained_start: false,
                         body: template.unwrap()["header"].clone(),
                     });
                 }
@@ -186,12 +195,17 @@ impl Cache {
                     continue;
                 }
             }
+            let retained_start = item.info.tool.as_ref().is_some_and(|tool| {
+                tool.phase == ToolPhase::Running
+                    && ended.contains(&(item.info.turn, tool.call_id.as_str()))
+            });
             let body = template
                 .map(|t| t["body"].clone())
                 .unwrap_or_else(|| fallback(item.kind));
             entries.push(Entry {
                 key: format!("item-{id}"),
                 item: Some((index, id)),
+                retained_start,
                 grouped: template.is_some_and(|v| v["group"].is_string()),
                 body,
             });
@@ -558,6 +572,7 @@ pub(crate) fn render(w: &Window, t: &Theme, presentation: &Value, revision: Revi
                     revision,
                     dark,
                     live,
+                    entry.retained_start,
                     w.disclosure_revision,
                     w.copied == item.map(|m| m.id),
                     item.map(|m| (m.text.len(), m.info.updated_ms)),
