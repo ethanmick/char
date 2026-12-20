@@ -16,11 +16,30 @@ pub struct Context {
     // Hash of the last published file, never including newly queued input.
     published: Option<[u8; 32]>,
     #[serde(default)]
-    published_len: usize,
+    published_len: Option<usize>,
     #[serde(default)]
-    replaced: Option<[u8; 32]>,
+    before_write: Option<FileVersion>,
     pending: Vec<String>,
     pub cache: String,
+}
+// Atomic publication replaces the inode. Only ignore the actual file left
+// by a crash between the checkpoint and rename, never a later copy of it.
+#[derive(Serialize, Deserialize, PartialEq)]
+struct FileVersion {
+    device: u64,
+    inode: u64,
+    changed: i64,
+    nanos: i64,
+}
+fn version(path: &Path) -> Option<FileVersion> {
+    use std::os::unix::fs::MetadataExt;
+    let m = fs::metadata(path).ok()?;
+    Some(FileVersion {
+        device: m.dev(),
+        inode: m.ino(),
+        changed: m.ctime(),
+        nanos: m.ctime_nsec(),
+    })
 }
 pub fn message(role: &str, text: &str) -> Value {
     json!({"type":"message","role":role,"content":[{"type":"input_text","text":text}]})
@@ -59,7 +78,16 @@ impl Context {
         let len = if self.pending.is_empty() {
             self.items.len()
         } else {
-            self.published_len.min(self.items.len())
+            // Early v1 snapshots did not store the prefix length. Only
+            // the last assistant group and tool results are unpublished.
+            self.published_len
+                .filter(|n| *n <= self.items.len())
+                .unwrap_or_else(|| {
+                    self.items
+                        .iter()
+                        .rposition(|v| v["role"] == "user" || v["role"] == "developer")
+                        .map_or(0, |i| i + 1)
+                })
         };
         self.adopt(path, len)?;
         for id in std::mem::take(&mut self.pending) {
@@ -80,7 +108,12 @@ impl Context {
             return Ok(());
         }
         let file_hash = <[u8; 32]>::from(Sha256::digest(&bytes));
-        if file_hash == hash || self.replaced.take() == Some(file_hash) {
+        if file_hash == hash
+            || self
+                .before_write
+                .take()
+                .is_some_and(|old| version(path) == Some(old))
+        {
             return Ok(());
         }
         if let Some(mut edit) = parse(&bytes) {
@@ -113,12 +146,12 @@ impl Context {
         let data = serde_json::to_vec_pretty(&Transcript { items: &self.items }).map_err(io)?;
         // Commit the steering count before publishing its text. If the
         // process stops between the two writes, ignore the old file once.
-        self.replaced = Some(Sha256::digest(read(path)?).into());
+        self.before_write = version(path);
         self.published = Some(Sha256::digest(&data).into());
-        self.published_len = self.items.len();
+        self.published_len = Some(self.items.len());
         job.checkpoint(self)?;
         atomic(path, &data)?;
-        self.replaced = None;
+        self.before_write = None;
         Ok(())
     }
     pub fn body(&self, prompt: &str) -> Value {

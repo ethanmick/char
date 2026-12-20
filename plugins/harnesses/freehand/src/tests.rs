@@ -435,3 +435,48 @@ fn stop_preserves_steering_and_adopts_edits_alongside_pending_tool() {
     assert!(last.contains("edited after stop"));
     assert!(last.contains("outcome is unknown"));
 }
+
+#[test]
+fn restoring_exact_previous_transcript_is_a_new_edit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut rt = mock(tmp.path(), &l);
+    let server = server(l, vec![answer(), answer()]);
+    let id = rt.create_in(ID, "test", Some(tmp.path())).unwrap().id;
+    start(&mut rt, id, "first");
+    let file = tmp.path().join(format!("sessions/{id}/transcript.json"));
+    let mut original = None;
+    drive(&mut rt, |_, c| {
+        if matches!(c, Change::Added(Kind::Assistant, _)) {
+            original = Some(fs::read(&file).unwrap());
+        }
+        false
+    });
+    let previous = original.unwrap();
+    assert_ne!(previous, fs::read(&file).unwrap());
+    fs::write(file, previous).unwrap();
+    start(&mut rt, id, "next");
+    finish(&mut rt);
+    let req = server.join().unwrap();
+    let input = req[1]["input"].to_string();
+    assert!(input.contains("first") && input.contains("next"));
+    assert!(!input.contains("Finished"));
+}
+
+#[test]
+fn legacy_pending_snapshot_recovers_only_the_unpublished_tail() {
+    let mut legacy = serde_json::to_value(Context::default()).unwrap();
+    legacy.as_object_mut().unwrap().remove("published_len");
+    legacy["items"] = json!([context::message("user", "old"), shell("pwd", 120)[0]]);
+    legacy["pending"] = json!(["unique"]);
+    legacy["published"] = json!(vec![0; 32]);
+    let mut ctx: Context = serde_json::from_value(legacy).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("transcript.json");
+    fs::write(&path, r#"[{"role":"user","content":"new"}]"#).unwrap();
+    ctx.resume(&path).unwrap();
+    let input = ctx.body("")["input"].to_string();
+    assert!(!input.contains("\"old\""));
+    assert!(input.contains("new") && input.contains("outcome is unknown"));
+    assert_eq!(input.matches("\"type\":\"function_call\"").count(), 1)
+}

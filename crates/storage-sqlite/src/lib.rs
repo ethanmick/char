@@ -130,7 +130,9 @@ fn interrupt_tools(tx: &rusqlite::Transaction<'_>, id: SessionId) -> rusqlite::R
             })?;
         if tool.phase != char_api::ToolPhase::Running {
             ended.insert(tool.call_id);
-        } else if tool.call_id.is_empty() || !ended.contains(&tool.call_id) {
+        } else if !tool.call_id.is_empty() && !ended.contains(&tool.call_id) {
+            // Without a call ID we cannot distinguish a completed start
+            // from an orphan. Leave historical events as reported.
             tool.phase = char_api::ToolPhase::Interrupted;
             tx.execute(
                 "UPDATE items SET tool=json_set(tool,'$.phase','interrupted'),body=?2 WHERE id=?1",
@@ -673,6 +675,56 @@ impl Storage for Sqlite {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stopping_preserves_unidentified_tool_events() -> Result<()> {
+        use char_api::{ToolAction, ToolActivity, ToolPhase};
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Sqlite::open(&dir.path().join("state.sqlite3"))?;
+        let id = db.create_in("test", "test", None)?.id;
+        db.write(
+            id,
+            Activity::Running,
+            Write::Begin {
+                input: &Input::Message("test".into()),
+                setup: &Default::default(),
+                receipt: None,
+                create: None,
+            },
+        )?;
+        for phase in [ToolPhase::Running, ToolPhase::Completed] {
+            let row = ToolActivity {
+                call_id: String::new(),
+                phase,
+                action: ToolAction::Command {
+                    command: "pwd".into(),
+                    read: true,
+                },
+                duration_ms: None,
+                exit_code: None,
+                description: None,
+                input: None,
+                details: None,
+                output: None,
+            };
+            db.write(
+                id,
+                Activity::Running,
+                Write::Tool {
+                    row: &row,
+                    full: None,
+                },
+            )?;
+        }
+        db.write(id, Activity::Idle, Write::Stop)?;
+        let phases: Vec<_> = db
+            .history(id, None, 10)?
+            .into_iter()
+            .filter_map(|i| i.info.tool.map(|t| t.phase))
+            .collect();
+        assert_eq!(phases, [ToolPhase::Running, ToolPhase::Completed]);
+        Ok(())
+    }
 
     #[test]
     fn closing_the_owner_releases_the_profile_with_a_duplicate_descriptor() -> Result<()> {
