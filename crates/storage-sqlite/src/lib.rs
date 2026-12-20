@@ -54,6 +54,7 @@ fn session(row: &Row<'_>) -> rusqlite::Result<Session> {
         })?;
     let project = row.get::<_, Option<String>>(5)?.map(Into::into);
     Ok(Session {
+        updated_ms: row.get(12)?,
         id: row.get(0)?,
         harness: row.get(1)?,
         title: row.get(2)?,
@@ -83,7 +84,25 @@ fn item(row: &Row<'_>) -> rusqlite::Result<Item> {
         "status" => Kind::Status,
         _ => return Err(rusqlite::Error::InvalidQuery),
     };
+    let tool = row
+        .get::<_, Option<String>>(6)?
+        .map(|v| {
+            serde_json::from_str(&v).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    6,
+                    rusqlite::types::Type::Text,
+                    Box::new(e),
+                )
+            })
+        })
+        .transpose()?;
     Ok(Item {
+        info: char_api::ItemInfo {
+            turn: row.get(3)?,
+            created_ms: row.get(4)?,
+            updated_ms: row.get(5)?,
+            tool,
+        },
         id: row.get(0)?,
         kind,
         text: row.get(2)?,
@@ -126,7 +145,7 @@ impl Sqlite {
             0 => tx
                 .execute_batch(include_str!("../migrations/001.sql"))
                 .map_err(database("sqlite.migrate.001"))?,
-            1..=4 => {}
+            1..=5 => {}
             _ => {
                 return Err(Failure::new(
                     "sqlite.version",
@@ -147,9 +166,13 @@ impl Sqlite {
             tx.execute_batch(include_str!("../migrations/004.sql"))
                 .map_err(database("sqlite.migrate.004"))?;
         }
+        if version < 5 {
+            tx.execute_batch(include_str!("../migrations/005.sql"))
+                .map_err(database("sqlite.migrate.005"))?;
+        }
         tx.execute_batch("
-            INSERT INTO items(session,kind,body)
-            SELECT id,'status','Interrupted before completion. Check the result before retrying.'
+            INSERT INTO items(session,kind,body,turn,created_ms,updated_ms)
+            SELECT id,'status','Interrupted before completion. Check the result before retrying.',run_id,CAST(unixepoch('subsec')*1000 AS INTEGER),CAST(unixepoch('subsec')*1000 AS INTEGER)
             FROM sessions WHERE activity IN ('running','approval');
             UPDATE sessions SET activity='interrupted',revision=revision+1,run_id=NULL,approval_id=NULL WHERE activity IN ('running','approval');
             UPDATE deliveries SET status='uncertain' WHERE status='pending';
@@ -254,14 +277,18 @@ impl Sqlite {
                 params![id, new.harness, new.title, folder],
             )?;
         }
+        // Keystrokes advance the draft guard, never the public conversation
+        // activity timestamp. This also keeps other observers' sort order stable.
         let revision = tx.query_row(
-            "UPDATE sessions SET activity=?2,revision=revision+1 WHERE id=?1 RETURNING revision",
-            params![id, label(state)],
+            "UPDATE sessions SET activity=?2,revision=revision+1,
+             updated_ms=CASE WHEN ?3 THEN updated_ms ELSE CAST(unixepoch('subsec')*1000 AS INTEGER) END
+             WHERE id=?1 RETURNING revision",
+            params![id, label(state), matches!(write, Write::Draft(_))],
             |r| r.get(0),
         )?;
         let add = |kind: &str, text: &str| {
             tx.execute(
-                "INSERT INTO items(session,kind,body) VALUES (?1,?2,?3)",
+                "INSERT INTO items(session,kind,body,turn,created_ms,updated_ms) SELECT id,?2,?3,run_id,updated_ms,updated_ms FROM sessions WHERE id=?1",
                 params![id, kind, text],
             )
         };
@@ -310,6 +337,7 @@ impl Sqlite {
             }
             Write::Record(kind, text) => {
                 let name = match kind {
+                    Kind::Assistant => "assistant",
                     Kind::Approval => "request",
                     Kind::Decision => "decision",
                     Kind::Steering => "steering",
@@ -330,9 +358,18 @@ impl Sqlite {
                 }
                 add(name, text)?;
             }
+            Write::Tool(tool) => {
+                let encoded = serde_json::to_string(tool)
+                    .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+                tx.execute(
+                    "INSERT INTO items(session,kind,body,turn,created_ms,updated_ms,tool)
+                    SELECT id,'tool',?2,run_id,updated_ms,updated_ms,?3 FROM sessions WHERE id=?1",
+                    params![id, tool.summary(), encoded],
+                )?;
+            }
             Write::Delta(text) => {
                 let changed = tx.execute(
-                    "UPDATE items SET body=body||?2
+                    "UPDATE items SET body=body||?2,updated_ms=(SELECT updated_ms FROM sessions WHERE id=?1)
                      WHERE id=(SELECT max(id) FROM items WHERE session=?1) AND kind='assistant'",
                     params![id, text],
                 )?;
@@ -342,10 +379,6 @@ impl Sqlite {
             }
             Write::Checkpoint(_) => {}
             Write::Finish(_) | Write::Stop | Write::Failed { .. } => {
-                tx.execute(
-                    "UPDATE sessions SET run_id=NULL,approval_id=NULL WHERE id=?1",
-                    [id],
-                )?;
                 let status = match write {
                     Write::Stop => {
                         add("status", "Stopped")?;
@@ -367,6 +400,10 @@ impl Sqlite {
                     }
                     _ => "completed",
                 };
+                tx.execute(
+                    "UPDATE sessions SET run_id=NULL,approval_id=NULL WHERE id=?1",
+                    [id],
+                )?;
                 tx.execute(
                     "UPDATE deliveries SET status=?2 WHERE status='pending'
                      AND item IN (SELECT id FROM items WHERE session=?1)",
@@ -418,7 +455,7 @@ impl Storage for Sqlite {
             .query_row(
                 "SELECT coalesce(max(id),0)+1,?1,?2,'idle',0,?3,NULL,0,NULL,NULL,
                 json_object('options',json((SELECT json_group_object(plugin,value)
-                    FROM project_options WHERE project=?3))),0 FROM sessions",
+                    FROM project_options WHERE project=?3))),0,0 FROM sessions",
                 params![harness, title, path],
                 session,
             )
@@ -444,10 +481,10 @@ impl Storage for Sqlite {
             .transpose()?;
         let tx = self.db.transaction().map_err(database("sqlite.begin"))?;
         let s = tx.query_row(
-                "INSERT INTO sessions(harness,title,workspace,setup)
-            VALUES (?1,?2,?3,json_object('options',json((SELECT json_group_object(plugin,value)
+                "INSERT INTO sessions(harness,title,workspace,updated_ms,setup)
+            VALUES (?1,?2,?3,CAST(unixepoch('subsec')*1000 AS INTEGER),json_object('options',json((SELECT json_group_object(plugin,value)
                 FROM project_options WHERE project=?3))))
-            RETURNING id,harness,title,activity,revision,workspace, NULL,draft_version,run_id,approval_id,setup,setup_version",
+            RETURNING id,harness,title,activity,revision,workspace, NULL,draft_version,run_id,approval_id,setup,setup_version,updated_ms",
                 params![harness, title, path],
                 session,
             )
@@ -462,7 +499,7 @@ impl Storage for Sqlite {
         let mut stmt = self
             .db
             .prepare("SELECT id,harness,title,activity,revision,workspace,
-            COALESCE((SELECT substr(body,1,100) FROM items WHERE session=sessions.id AND kind IN ('user','event') ORDER BY id LIMIT 1), CASE WHEN draft!='' THEN 'Draft · ' || substr(draft,1,64) END),draft_version,run_id,approval_id,setup,setup_version
+            COALESCE((SELECT substr(body,1,100) FROM items WHERE session=sessions.id AND kind IN ('user','event') ORDER BY id LIMIT 1), CASE WHEN draft!='' THEN 'Draft · ' || substr(draft,1,64) END),draft_version,run_id,approval_id,setup,setup_version,updated_ms
             FROM sessions ORDER BY id DESC")
             .map_err(database("sqlite.list"))?;
         stmt.query_map([], session)
@@ -474,7 +511,7 @@ impl Storage for Sqlite {
         self.db
             .query_row(
                 "SELECT id,harness,title,activity,revision,workspace,
-            COALESCE((SELECT substr(body,1,100) FROM items WHERE session=sessions.id AND kind IN ('user','event') ORDER BY id LIMIT 1), CASE WHEN draft!='' THEN 'Draft · ' || substr(draft,1,64) END),draft_version,run_id,approval_id,setup,setup_version
+            COALESCE((SELECT substr(body,1,100) FROM items WHERE session=sessions.id AND kind IN ('user','event') ORDER BY id LIMIT 1), CASE WHEN draft!='' THEN 'Draft · ' || substr(draft,1,64) END),draft_version,run_id,approval_id,setup,setup_version,updated_ms
             FROM sessions WHERE id=?1",
                 [id],
                 session,
@@ -497,7 +534,7 @@ impl Storage for Sqlite {
             .map_err(database("sqlite.draft"))
     }
     fn history(&self, id: SessionId, before: Option<i64>, limit: usize) -> Result<Vec<Item>> {
-        let mut stmt = self.db.prepare("SELECT id,kind,body FROM items WHERE session=?1 AND id<?2 ORDER BY id DESC LIMIT ?3").map_err(database("sqlite.history"))?;
+        let mut stmt = self.db.prepare("SELECT id,kind,body,turn,created_ms,updated_ms,tool FROM items WHERE session=?1 AND id<?2 ORDER BY id DESC LIMIT ?3").map_err(database("sqlite.history"))?;
         let mut entries: Vec<Item> = stmt
             .query_map(params![id, before.unwrap_or(i64::MAX), limit as i64], item)
             .map_err(database("sqlite.history"))?
@@ -578,6 +615,9 @@ mod tests {
         .unwrap();
         drop(db);
         let store = Sqlite::open(&path)?;
+        let old = store.history(1, None, 5)?;
+        assert_eq!(old[0].text, "hello");
+        assert_eq!(old[0].info, Default::default());
         assert!(store.session(1)?.setup.started);
         assert_eq!(store.session(1)?.project(), Some(Path::new("/original")));
         assert!(!store.session(2)?.setup.started);

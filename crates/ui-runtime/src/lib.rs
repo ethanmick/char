@@ -1,5 +1,7 @@
 //! The desktop host owns the live view. A replacement cannot displace it
 //! until its first commit passes native validation.
+pub mod manage;
+pub mod registry;
 mod worker;
 pub use worker::{NOTICES, main as worker_main};
 
@@ -7,7 +9,6 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    fs,
     path::{Path, PathBuf},
     sync::mpsc,
     thread,
@@ -16,12 +17,48 @@ use std::{
 use worker::Worker;
 
 pub const DEFAULT: &str = include_str!("../../../plugins/workspaces/chat/src/Sidebar.tsx");
-pub const TYPES: &str = include_str!("../../../packages/ui/ui.d.ts");
+pub const REGIONS: &[(&str, &str)] = &[
+    ("Sidebar", DEFAULT),
+    (
+        "Chat",
+        include_str!("../../../plugins/workspaces/chat/src/Chat.tsx"),
+    ),
+    (
+        "Composer",
+        include_str!("../../../plugins/workspaces/chat/src/Composer.tsx"),
+    ),
+    (
+        "Notices",
+        include_str!("../../../plugins/workspaces/chat/src/Notices.tsx"),
+    ),
+    (
+        "Header",
+        include_str!("../../../plugins/workspaces/chat/src/Header.tsx"),
+    ),
+    (
+        "Welcome",
+        include_str!("../../../plugins/workspaces/chat/src/Welcome.tsx"),
+    ),
+    (
+        "Conversation",
+        include_str!("../../../plugins/workspaces/chat/src/Conversation.tsx"),
+    ),
+];
+pub const TYPES: &str = concat!(
+    include_str!("../../../packages/ui/ui.d.ts"),
+    "\n",
+    include_str!("../../../packages/ui/workspace.d.ts"),
+    "\n",
+    include_str!("../../../packages/ui/conversation.d.ts")
+);
 pub const GROUPED: &str = include_str!("../../../packages/ui/Grouped.tsx");
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub enum Op {
+    Store {
+        changes: Value,
+    },
     Create {
         id: u32,
         #[serde(flatten)]
@@ -71,6 +108,22 @@ pub struct Style {
     pub fill: Option<Tone>,
     pub border: bool,
     pub center: bool,
+    pub pb: Option<f32>,
+    pub py: Option<f32>,
+    pub full: bool,
+    #[serde(rename = "fillHeight")]
+    pub fill_height: bool,
+    #[serde(rename = "maxWidth")]
+    pub max_width: Option<f32>,
+    pub wrap: bool,
+    pub drag: bool,
+    pub align: bool,
+    pub justify: bool,
+    pub shadow: bool,
+    pub help: Option<String>,
+    pub control: Option<String>,
+    pub multiline: bool,
+    pub selectable: bool,
 }
 
 #[derive(Debug, Deserialize, PartialEq, Clone, Copy)]
@@ -97,12 +150,49 @@ pub enum Command {
     Details,
     Workspace,
     Browse,
+    Send,
+    Stop,
+    Archive,
+    Restore,
+    Folder,
+    Toggle,
+    Find,
+    CopyPath,
+    Configure,
+    Prompt,
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(tag = "type")]
 pub enum Kind {
     Sidebar,
+    Region,
+    Mount {
+        name: String,
+        session: Option<String>,
+    },
+    Editor {
+        session: Option<String>,
+        placeholder: Option<String>,
+        label: Option<String>,
+    },
+    Conversation {
+        placement: String,
+        presentation: Value,
+        session: Option<String>,
+    },
+    Spinner,
+    Protection,
+    Markdown {
+        source: String,
+    },
+    Menu {
+        editor: Option<String>,
+        label: String,
+        value: String,
+        options: Vec<(String, String)>,
+        command: Option<Command>,
+    },
     Box {
         direction: Option<String>,
     },
@@ -111,6 +201,11 @@ pub enum Kind {
         row_height: Option<f32>,
     },
     SearchInput,
+    TextInput {
+        label: String,
+        placeholder: Option<String>,
+        initial: Option<String>,
+    },
     Browser,
     Pressable {
         command: Option<Command>,
@@ -134,6 +229,7 @@ pub enum Kind {
 }
 
 pub struct Batch {
+    pub shortcuts: Vec<registry::Shortcut>,
     pub generation: u64,
     pub mount: bool,
     pub ops: Vec<Op>,
@@ -143,6 +239,7 @@ pub struct Batch {
 pub enum Message {
     Update(Value),
     Click(u64, u32),
+    Choose(u64, u32, String),
     Range(u64, u32, usize, usize),
 }
 
@@ -189,11 +286,24 @@ fn commit(
     mount: bool,
     data: &Value,
     publish: &Publish,
+    path: Option<&Path>,
+    region: &str,
 ) -> Result<(), &'static str> {
-    let ops = worker.step(data)?;
-    if std::env::var_os("CHAR_SIDEBAR_TRACE").is_some() {
+    let mut ops = worker.step(data)?;
+    for op in &ops {
+        if let Op::Store { changes } = op {
+            if mount {
+                return Err("Save preferences: updates during mount are not allowed");
+            }
+            registry::save(path, changes)?;
+        }
+    }
+    ops.retain(|op| !matches!(op, Op::Store { .. }));
+    if (region == "Sidebar" && std::env::var_os("CHAR_SIDEBAR_TRACE").is_some())
+        || std::env::var_os("CHAR_UI_TRACE").is_some()
+    {
         eprintln!(
-            "sidebar generation={generation} mount={mount} fields={} operations={}",
+            "{region} generation={generation} mount={mount} fields={} operations={}",
             data.as_object()
                 .unwrap()
                 .keys()
@@ -208,28 +318,25 @@ fn commit(
     }
     let (accepted, ack) = mpsc::channel();
     publish(Ok(Batch {
+        shortcuts: if mount && region == "Chat" {
+            registry::shortcuts(path).unwrap_or_default()
+        } else {
+            vec![]
+        },
         generation,
         mount,
         ops,
         accepted,
     }));
     if ack.recv() != Ok(true) {
-        return Err("apply sidebar patch: invalid native tree");
+        return Err("apply view patch: invalid native tree");
     }
     Ok(())
 }
 
-fn read(path: &Path) -> Result<Option<String>, &'static str> {
-    match fs::metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Ok(m) if m.is_file() && m.len() <= 512 * 1024 => fs::read_to_string(path)
-            .map(Some)
-            .map_err(|_| "read Sidebar.tsx: invalid UTF-8 or inaccessible file"),
-        _ => Err("read Sidebar.tsx: expected an accessible file up to 512 KiB"),
-    }
-}
-
 pub fn start(
+    region: &'static str,
+    default: &'static str,
     path: Option<PathBuf>,
     publish: impl Fn(Result<Batch, &'static str>) + Send + 'static,
 ) -> mpsc::Sender<Message> {
@@ -240,29 +347,59 @@ pub fn start(
         };
         let mut model = Model::default();
         model.merge(&first);
+        // The workspace receives both the navigation catalog and the initial
+        // window projection. Give the first render both even on a cold start.
+        while region == "Chat" && !model.fields.contains_key("session") {
+            let Ok(Message::Update(next)) = rx.recv() else {
+                return;
+            };
+            model.merge(&next);
+        }
+        let root = if region == "Sidebar" {
+            "Sidebar"
+        } else {
+            "Region"
+        };
+        let fallback =
+            || registry::load(None, region, default).and_then(|src| Worker::new(&src, root));
+        let snapshot = |model: &Model| {
+            let mut data = model.snapshot();
+            data["preferences"] = registry::preferences(path.as_deref());
+            data
+        };
         let mut live = None;
         let mut generation = 0;
         let mut previous = None;
         let mut next_check = Instant::now();
+        let mut preference_stamp = registry::stamp(path.as_deref());
         let mut pending = None;
         loop {
+            let mut store_update = None;
             if Instant::now() >= next_check {
+                // Other mounted regions and other Char clients share a profile.
+                // Do not reload views or reset component-local state on a write.
+                let stamp = registry::stamp(path.as_deref());
+                if stamp != preference_stamp {
+                    preference_stamp = stamp;
+                    store_update = Some(Message::Update(json!({
+                        "preferences":registry::preferences(path.as_deref())
+                    })));
+                }
                 next_check = Instant::now() + Duration::from_millis(250);
-                let source = path.as_deref().map(read).unwrap_or(Ok(None));
+                let source = registry::load(path.as_deref(), region, default);
                 if previous.as_ref() != Some(&source) || live.is_none() {
                     previous = Some(source.clone());
-                    let candidate = source
-                        .as_ref()
-                        .map(|s| s.as_deref().unwrap_or(DEFAULT))
-                        .map_err(|e| *e);
+                    let candidate = source.as_ref().map(String::as_str).map_err(|e| *e);
                     match candidate.and_then(|source| {
-                        let mut worker = Worker::new(source)?;
+                        let mut worker = Worker::new(source, root)?;
                         commit(
                             &mut worker,
                             generation + 1,
                             true,
-                            &model.snapshot(),
+                            &snapshot(&model),
                             &publish,
+                            path.as_deref(),
+                            region,
                         )?;
                         Ok(worker)
                     }) {
@@ -272,13 +409,15 @@ pub fn start(
                         }
                         Err(e) => {
                             if live.is_none() {
-                                let fallback = Worker::new(DEFAULT).and_then(|mut w| {
+                                let fallback = fallback().and_then(|mut w| {
                                     commit(
                                         &mut w,
                                         generation + 1,
                                         true,
-                                        &model.snapshot(),
+                                        &snapshot(&model),
                                         &publish,
+                                        path.as_deref(),
+                                        region,
                                     )?;
                                     Ok(w)
                                 });
@@ -286,7 +425,7 @@ pub fn start(
                                     generation += 1;
                                     live = Some(worker);
                                 } else {
-                                    publish(Err("start bundled sidebar: worker unavailable"));
+                                    publish(Err("start bundled view: worker unavailable"));
                                     return;
                                 }
                             }
@@ -295,13 +434,19 @@ pub fn start(
                     }
                 }
             }
-            let message = pending.take().map(Ok).unwrap_or_else(|| {
-                rx.recv_timeout(next_check.saturating_duration_since(Instant::now()))
-            });
+            let message = store_update
+                .or_else(|| pending.take())
+                .map(Ok)
+                .unwrap_or_else(|| {
+                    rx.recv_timeout(next_check.saturating_duration_since(Instant::now()))
+                });
             let delta = match message {
                 Ok(Message::Update(data)) => {
                     model.merge(&data);
                     data
+                }
+                Ok(Message::Choose(g, id, value)) if g == generation => {
+                    json!({"click":{"id":id,"value":value}})
                 }
                 Ok(Message::Click(g, id)) if g == generation => json!({"click":id}),
                 Ok(Message::Range(g, id, mut start, mut count)) if g == generation => {
@@ -321,18 +466,34 @@ pub fn start(
                     }
                     json!({"range":{"id":id,"start":start,"count":count}})
                 }
-                Ok(Message::Click(..) | Message::Range(..))
+                Ok(Message::Click(..) | Message::Choose(..) | Message::Range(..))
                 | Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             };
             if let Some(worker) = &mut live
-                && let Err(e) = commit(worker, generation, false, &delta, &publish)
+                && let Err(e) = commit(
+                    worker,
+                    generation,
+                    false,
+                    &delta,
+                    &publish,
+                    path.as_deref(),
+                    region,
+                )
             {
                 drop(live.take());
                 // A failed callback may have mutated local hook state. Recover from the
                 // bundled source and wait for another edit before trying the override.
-                match Worker::new(DEFAULT).and_then(|mut w| {
-                    commit(&mut w, generation + 1, true, &model.snapshot(), &publish)?;
+                match fallback().and_then(|mut w| {
+                    commit(
+                        &mut w,
+                        generation + 1,
+                        true,
+                        &snapshot(&model),
+                        &publish,
+                        path.as_deref(),
+                        region,
+                    )?;
                     Ok(w)
                 }) {
                     Ok(worker) => {
@@ -351,55 +512,5 @@ pub fn start(
     send
 }
 
-/// Export, inspect or retire a user override without overwriting their edits.
-pub fn manage(dir: Option<&Path>, action: Option<&str>) -> std::io::Result<()> {
-    let root = dir.ok_or_else(|| std::io::Error::other("Set CHAR_HOME to your Char profile."))?;
-    let path = root.join("Sidebar.tsx");
-    match action {
-        Some("init" | "grouped") => {
-            fs::create_dir_all(root)?;
-            let source = if action == Some("grouped") {
-                GROUPED
-            } else {
-                DEFAULT
-            };
-            for (p, content) in [(root.join("char-ui.d.ts"), TYPES), (path.clone(), source)] {
-                use std::io::Write;
-                match fs::File::create_new(&p) {
-                    Ok(mut f) => f.write_all(content.as_bytes())?,
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && p != path => {}
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                        return Err(std::io::Error::other(format!(
-                            "{} already exists. Edit it or run sidebar restore to archive it.",
-                            p.display()
-                        )));
-                    }
-                    Err(e) => return Err(e),
-                }
-            }
-            println!("{}", path.display());
-        }
-        Some("restore") => {
-            if path.try_exists()? {
-                let name = format!(
-                    "Sidebar-{}.tsx.bak",
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_nanos()
-                );
-                let backup = root.join(name);
-                fs::rename(path, &backup)?;
-                println!("Saved {}", backup.display());
-            }
-            println!("Using the bundled sidebar.");
-        }
-        Some("notices") => println!("{NOTICES}"),
-        _ => {
-            return Err(std::io::Error::other(
-                "Use sidebar init, grouped, restore or notices.",
-            ));
-        }
-    }
-    Ok(())
-}
+/// Retain the original developer commands for existing profiles and scripts.
+pub use manage::sidebar as manage;

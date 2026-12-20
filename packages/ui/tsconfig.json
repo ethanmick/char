@@ -4,5 +4,5 @@
     "moduleResolution": "bundler", "jsx": "react",
     "paths": { "react": ["./node_modules/@types/react/index.d.ts"] }
   },
-  "include": ["*.tsx", "../../plugins/session/worktree/ui/iPhone.tsx", "*.d.ts", "../../plugins/workspaces/chat/src/Sidebar.tsx"]
+  "include": ["*.tsx", "../../plugins/session/worktree/ui/*.tsx", "*.d.ts", "../../plugins/workspaces/chat/src/*.tsx"]
 }

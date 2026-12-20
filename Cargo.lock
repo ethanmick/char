@@ -264,8 +264,8 @@ dependencies = [
  "char-ember",
  "char-host",
  "char-scripted",
- "char-sidebar",
  "char-ui-rune",
+ "char-ui-runtime",
  "serde_json",
  "tempfile",
 ]
@@ -275,7 +275,6 @@ name = "char-ember"
 version = "0.1.0"
 dependencies = [
  "char-api",
- "char-client",
  "char-ui-rune",
  "rune",
  "rune-kit-core",
@@ -337,16 +336,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "char-sidebar"
-version = "0.1.0"
-dependencies = [
- "char-views",
- "rquickjs",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "char-ssh"
 version = "0.1.0"
 dependencies = [
@@ -380,10 +369,21 @@ dependencies = [
  "char-api",
  "char-chat",
  "char-client",
- "char-sidebar",
+ "char-ui-runtime",
  "rune",
  "rune-embed",
  "rune-kit-core",
+ "serde_json",
+]
+
+[[package]]
+name = "char-ui-runtime"
+version = "0.1.0"
+dependencies = [
+ "char-views",
+ "rquickjs",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

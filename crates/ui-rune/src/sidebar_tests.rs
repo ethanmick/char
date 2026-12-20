@@ -6,6 +6,7 @@ use std::sync::mpsc;
 
 fn session_data(preview: &str) -> Session {
     Session {
+        updated_ms: 0,
         id: 1,
         title: "New chat".into(),
         workspace: Some("/project".into()),
@@ -56,6 +57,7 @@ fn mount_sidebar(w: &mut Window, nodes: impl IntoIterator<Item = Widget>) {
         })
         .collect();
     assert!(w.sidebar.apply(Batch {
+        shortcuts: vec![],
         generation: 1,
         mount: true,
         accepted: mpsc::channel().0,
@@ -160,6 +162,7 @@ fn cleanup_failure_updates_the_notice_without_appending_a_transcript_item() {
     let id = w.chat.threads[0].id;
     w.chat.selected = Some(id);
     w.chat.items.push(char_api::Item {
+        info: Default::default(),
         id: 1,
         kind: Kind::User,
         text: "Existing chat".into(),
@@ -190,4 +193,32 @@ fn cleanup_failure_updates_the_notice_without_appending_a_transcript_item() {
                 .any(|e| e.text.as_deref() == Some(message))
         );
     }
+}
+
+#[test]
+fn escape_leaves_details_in_other_panes_open() {
+    let mut w = window(session_data("Primary"));
+    w.chat.selected = Some(w.chat.threads[0].id);
+    let mut secondary = window(session_data("Secondary"));
+    let id = secondary.chat.threads[0].id;
+    let key = format!("input-{id}");
+    secondary.chat.selected = Some(id);
+    secondary.chat.global = Some(Failure::new("test.secondary", "Secondary error", "test"));
+    secondary.details = true;
+    w.panes.insert(key.clone(), secondary);
+    let mut rt = Runtime::new(w, view::render, (1100., 760.), Env::new(true, 1.));
+    rt.update(|w, tx| {
+        // An idle primary has nothing to dismiss in the other pane.
+        assert!(!w.key(&Key::Escape.into(), tx));
+        assert!(w.panes[&key].details);
+        w.chat.global = Some(Failure::new("test.primary", "Primary error", "test"));
+        w.details = true;
+        w.last_editor = Some(id.to_string());
+        assert!(w.key(&Key::Escape.into(), tx));
+        assert!(w.details);
+        assert!(!w.panes[&key].details);
+        // A subsequent Stop in the same editor also leaves the primary alone.
+        assert!(w.key(&Key::Escape.into(), tx));
+        assert!(w.details);
+    });
 }

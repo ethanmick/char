@@ -292,6 +292,7 @@ impl App {
             Snapshot {
                 worktree: None,
                 session: Session {
+                    updated_ms: 0,
                     setup: Default::default(),
                     id: 0,
                     title: "New session".into(),
@@ -394,6 +395,7 @@ impl App {
             }));
         }
         let Notice::Changed {
+            tool,
             session,
             change,
             draft,
@@ -433,6 +435,9 @@ impl App {
                 }
                 if let Some(c) = &change {
                     char_client::append(&mut self.snapshot.page.items, c);
+                    if let (Some(tool), Some(item)) = (tool, self.snapshot.page.items.last_mut()) {
+                        item.info.tool = Some(tool);
+                    }
                 }
             }
         }
@@ -617,8 +622,12 @@ impl App {
             if u.session != self.id {
                 continue;
             }
+            if matches!(u.change, Change::Added(Kind::Assistant, _)) && *streaming {
+                println!();
+                *streaming = false;
+            }
             match u.change {
-                Change::Delta(text) => {
+                Change::Delta(text) | Change::Added(Kind::Assistant, text) => {
                     if !*streaming {
                         print!("{}  ", name(&harness));
                         *streaming = true;

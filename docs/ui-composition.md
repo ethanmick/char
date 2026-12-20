@@ -1,18 +1,236 @@
 # Composing the desktop UI
 
-The desktop sidebar implements the first part of [ADR 0001](adr/0001-extensible-workspaces/README.md).
-The other desktop regions still use native Rust views. Start with the
-[profile example](../README.md#customize-the-desktop-sidebar). A profile can
-override one part without copying any of the default layout.
+Start with [the shipped Chat workspace](../plugins/workspaces/chat/src/Chat.tsx)
+and [the installed host commands](../README.md#customize-the-desktop-workspace).
+Run `make ui-inspect` to see the active profile, SDK version, regions, commands,
+parts, slots, shortcuts and plugin manifests. Use `make ui-types` for current
+declarations. Examples in ADR 0001 also explore future APIs. This guide covers
+the desktop SDK shipped here.
 
-## Choosing a customization
+## Choose the smallest customization
+
+| Goal | Change |
+| --- | --- |
+| Hide or move one control | Add a placement override in `ui/profile.json`. |
+| Add a button or a badge | Register a contribution to a slot. Other contributions stay in place. |
+| Wrap a row | Supply a part with `mode: "wrap"` and render `Inherited` with its props. |
+| Replace a feature | Provide a part and select its full ID in `replace`. |
+| Change organization | Give `ChatSidebar` grouping, sorting, filtering or hierarchy functions. |
+| Change a whole region | Run `make ui-init VIEW=Header` or choose another entry. Save to reload. |
+| Rebuild the workspace | Edit `Chat.tsx`. Arrange independent `Region` mounts, or compose public controls directly. |
+
+Local files live in `$CHAR_HOME/ui`, usually `~/.char/ui`. Use only trusted
+plugins. The desktop worker is a crash boundary. All plugins contributing to
+one region run together with access to that region's view model. Local code
+does not have Node, DOM, ambient network, filesystem or arbitrary package
+imports. A workspace edit can change controls associated with real sessions.
+Use an isolated profile for experiments. Keep private information out of
+plugin files and preferences.
+
+### Install a local plugin
+
+Create `ui/plugins/tasks/plugin.json` in the profile. The directory name is
+for your convenience. The manifest ID is the package identity. Reserve
+`local.*` for bundled packages. Use lowercase letters, digits and hyphens in
+each dot-separated ID segment.
+
+```json
+{
+  "id": "org.example.tasks",
+  "sdk": 1,
+  "commands": [
+    {"id":"ticket", "command":"local.chat#prompt", "target":"TASK-1 ", "title":"Add ticket"}
+  ],
+  "shortcuts": [{"key":"Mod+J", "command":"ticket"}],
+  "contributes": [
+    {"id":"attach", "region":"Composer", "slot":"composer.leading", "command":"ticket", "after":"local.chat#folder"},
+    {"id":"badge", "region":"Sidebar", "slot":"sidebar.session.trailing", "entry":"Badge.tsx"},
+    {"id":"group", "region":"Sidebar", "part":"sidebar.groupBy", "entry":"project.ts"},
+    {"id":"wrap", "region":"Sidebar", "part":"sidebar.SessionRow", "mode":"wrap", "entry":"Row.tsx"}
+  ]
+}
+```
+
+Place the following modules beside the manifest. Save the manifest last if
+the application is already running. Relative imports such as
+`import { label } from "./shared/label"` resolve within that package. Use
+literal import paths with `.tsx`, `.ts`, `.jsx` or `.js`, or omit the extension.
+Use regular files. The loader rejects symlinks, parent traversal outside the
+package and modules larger than 512 KiB. A package can supply up to 2 MiB of
+source to a region and the serialized region bundle is bounded at 4 MiB.
+
+```tsx
+// Badge.tsx
+import React from "react";
+import { Text, type Session } from "@char/ui";
+export default function Badge({ session }: { session: Session }) {
+  return session.activity === "working" ? <Text size={11}>Live</Text> : null;
+}
+```
+
+```ts
+// project.ts
+import type { Session } from "@char/ui";
+export default (session: Session) => session.project;
+```
+
+```tsx
+// Row.tsx
+import React from "react";
+import { Icon, type SessionRowProps } from "@char/ui";
+type Props = SessionRowProps & { Inherited: React.ComponentType<SessionRowProps> };
+export default function Entry({ Inherited, ...props }: Props) {
+  return <Inherited {...props} leading={<Icon name="terminal" />} />;
+}
+```
+
+Test by clicking **Add ticket** or pressing ⌘J. Both append the same text to
+the draft. Send remains a separate action. The badge and wrapper are already
+active. The project grouping implementation becomes active only when selected.
+
+### Change the profile
+
+Merge the following settings into `ui/profile.json`. This moves the ticket
+button, hides the harness label and selects project grouping.
+
+```json
+{
+  "hide": ["local.chat#harness", "local.chat#separator"],
+  "place": [
+    {"id":"org.example.tasks#attach", "slot":"composer.trailing", "before":"local.chat#send"}
+  ],
+  "replace": {"sidebar.groupBy":"org.example.tasks#group"}
+}
+```
+
+- IDs in a profile are fully qualified. A local ID in a manifest such as
+  `ticket` resolves within its package. Cross-package references must use the
+  full ID. Missing references remain dormant. Remove one override to inherit
+  the current default without touching any other customization.
+- Hide a button to leave its shortcut available. Add `"disabled":
+  ["org.example.tasks"]` to withdraw the whole plugin, including its shortcuts.
+  Re-enable by removing that ID. Its preferences and overrides survive.
+- A slot can have multiple placements. Set `order` or use `before` and `after`.
+  Explicit profile order among moved entries takes precedence over hints.
+  Missing anchors drop out, ties use full IDs and cycles break deterministically.
+  Move entries within their mounted region. The bundled toolbar shares defaults
+  across `composer.leading`, `composer.setup` and `composer.trailing`.
+- Command definitions bind a title and optional target to a native command.
+  Use a qualified command in `Pressable` or `Button`. Use local callbacks for
+  synchronous component interactions. The host rechecks native actions at
+  dispatch. Personal `shortcuts` use the same shape as the manifest array and
+  win over package defaults. Bind with `Mod+J`, `Mod+Shift+J`, `Ctrl+J` or
+  `Ctrl+Shift+J`. Avoid system and recovery shortcuts.
+- Use `<Slot name="org.example.tasks#actions" session={session} />` in your
+  own component to accept contributions from other plugins. Slots pass their
+  extra props to each contributor. A `Part` instead takes `name` and `fallback`.
+  A wrapper receives the next implementation as `Inherited`. Calling the part
+  resolver again from inside its wrapper would recurse.
+
+### Regions and native controls
+
+Each region has a separate retained React tree, worker and callback generation.
+The host stages changed sources in a new worker. A rejected edit leaves a
+working instance in place. A failed callback falls back to the bundled view.
+Repair the source and save it, or run `make ui-restore VIEW=Header` to
+archive only that file. Launch with `CHAR_SAFE=1` to bypass local customization.
+
+| Root | Public extension points |
+| --- | --- |
+| [Chat](../plugins/workspaces/chat/src/Chat.tsx) | Workspace layout, additional panels, `workspace.inspector` and [comparison views](../packages/ui/Compare.tsx). |
+| [Sidebar](../plugins/workspaces/chat/src/Sidebar.tsx) | Parts, session organization, host and folder rows, actions, pinning, accessories and footer. |
+| [Header](../plugins/workspaces/chat/src/Header.tsx) | `header.Title`, `header.actions` and `local.chat#archive`. |
+| [Welcome](../plugins/workspaces/chat/src/Welcome.tsx) | `welcome.Greeting`, `welcome.prompts` and `Prompt` to add text to a draft. |
+| [Composer](../plugins/workspaces/chat/src/Composer.tsx) | Replace editor surroundings, toolbar or session states, contribute above, below, to attachments or the toolbar. The [Git plugin](../plugins/session/worktree/ui/Desktop.tsx) supplies `local.worktree#setup`. |
+| [Conversation](../plugins/workspaces/chat/src/Conversation.tsx) | [Message renderers, Markdown, plain text, highlights, filtering, rollups and grouping](conversation-plugins.md). |
+| [Notices](../plugins/workspaces/chat/src/Notices.tsx) | Add contextual controls to `notices.before` and `notices.after` around native diagnostics and approval decisions. |
+
+An entry can be replaced or wrapped by its region name, for example
+`"region":"Header", "part":"Header"`. The sidebar entry returns one
+`Sidebar`. Other entries can return a fragment. A view can consume
+`useRegion()` for metadata and `useSelectedSession()` for the current
+selection. The session catalog belongs to Chat and Sidebar. Message content,
+private drafts, focus, native menus and selection remain in the client.
+The iPhone [setup contribution](iphone-plugins.md) has a smaller, separate
+surface. The host does not run desktop plugin directories on a phone.
+
+### Bind a second editor
+
+Omit the session to follow navigation in the main workspace. To work in a
+different chat, pass a session from `useRegion().sessions` to both controls.
+The following panel belongs inside a `Workspace` in `Chat.tsx`.
+
+```tsx
+import React from "react";
+import {
+  Main, Conversation, Composer, MessageEditor, Toolbar,
+  Spacer, StopButton, SendButton, type Session,
+} from "@char/ui";
+
+function Panel({ session }: { session: Session }) {
+  return <Main px={18} pt={52} pb={20}>
+    <Conversation session={session} format="plain" />
+    <Composer session={session}>
+      <MessageEditor />
+      <Toolbar><Spacer /><StopButton /><SendButton /></Toolbar>
+    </Composer>
+  </Main>;
+}
+```
+
+Each explicit timeline gets its own observation, copy feedback, expansion
+and scroll state. Use one explicit editor per session. Editing keeps the
+runtime's draft version checks. The last focused editor determines which
+reply Escape stops after leaving the field. An idle editor never redirects
+Stop to another session. Observer connections also receive the owning
+runtime's session catalog, so a large dashboard should start with summaries
+and mount only the timelines it needs.
+
+Move the Sidebar region after Main in `Chat.tsx` to put the drawer and
+toggle on the right. `compact` tracks available window width. Use
+`sidebarVisible` to test whether the sidebar occupies space beside the chat.
+See the [comparison workspace](../packages/ui/Compare.tsx) for independent
+menus and two presentations of a single session.
+
+### Remember presentation choices
+
+`useStore` persists JSON values in the profile, scoped by package. Set a key
+only from a synchronous user action. Set it to `null` to restore its default.
+Changes reach other mounted regions on the next profile check. Use React
+state for transient interactions and `preferenceKey` for separate sidebar
+lists. The entire preference store is limited to 1 MiB. Never save secrets.
+
+```tsx
+import React from "react";
+import { ChatSidebar, Toggle, useStore, type SidebarProps } from "@char/ui";
+
+function Filter() {
+  const [active, setActive] = useStore("active", false);
+  return <Toggle label="Running only" value={active} onChange={setActive} />;
+}
+
+export default function Sidebar(props: SidebarProps) {
+  const [active] = useStore("active", false);
+  return <ChatSidebar {...props} groupBy="project" sortBy="recent" pinnable
+    filter={session => !active || session.activity === "working"}
+    parts={{ Heading: Filter }} />;
+}
+```
+
+For a filter that must remain available when the archive switch replaces the
+heading, contribute it to `sidebar.actions` instead. Keep a plugin's filter and
+matching predicate in the same package.
+
+## Sidebar customization
 
 | Goal | Public API |
 |---|---|
 | Change just the icon or status | Supply `parts.Leading` or `parts.Trailing`. Each gets `{ session }`. Use `session.harness` for a harness-specific glyph. |
 | Add a second line | Wrap the exported `SessionRow`, pass `subtitle`, and reserve a taller `rowHeight` on `ChatSidebar`. |
 | Add or hide a control | Wrap a part such as `Footer` or return `null`. Use `useSidebar()` to read current hosts, query, picker and archive state. |
-| Regroup sessions | Replace `SessionList`. The [grouped example](../packages/ui/Grouped.tsx) keeps the inherited picker, filters and footer. |
+| Regroup sessions | Use `groupBy="project"` or supply a function returning a key or `{ id, title }`. Worktrees share the original project ID. The [grouped example](../packages/ui/Grouped.tsx) replaces the whole list for custom sections. |
+| Change ordering | Use `sortBy="recent"`, `"created"`, `"title"` or a comparator. Supply `parentOf` for nested rows. Missing edges and cycles leave rows visible. |
+| Organize through a plugin | Register a filter function at `sidebar.filter` or select a replacement for `sidebar.groupBy`, `sidebar.sortBy` or `sidebar.parentOf`. |
 | Own the entire layout | Return one `Sidebar`. Compose the same public [components](../packages/ui/components.jsx) used by the default. |
 
 ### Building blocks
@@ -94,7 +312,7 @@ and toolchain before and after a change. Save timings outside the checkout.
 
 ```sh
 make bench-sidebar SIZES="100 1000 5000"
-CHAR_BENCH_JSON=1 make -s bench-sidebar SIZES="100 1000 5000" > /tmp/char-sidebar.jsonl
+CHAR_BENCH_JSON=1 make -s bench-sidebar SIZES="100 1000 5000" > /tmp/char-ui-runtime.jsonl
 ```
 
 The [benchmark](../packages/ui/bench.mjs) starts a fresh worker per case. It records
@@ -118,7 +336,7 @@ Each pair is p50 / p95. Bytes count the mount reply including its newline.
 | 5,000 | Fixed range | 17.2 | 242 | 27,578 | 0.19 / 0.20 | 0.74 / 0.76 |
 
 One local run on Apple Silicon with Rust 1.99.0, using a small launcher calling
-`char_sidebar::worker_main()` from the release build. The benchmark target normally
+`char_ui_runtime::worker_main()` from the release build. The benchmark target normally
 launches the desktop binary's worker entry point. Startup was 23–26 ms in this run.
 Timings vary by machine. The harness excludes Rust projection,
 host queueing, native patch validation, layout, paint and presentation.
@@ -144,29 +362,12 @@ range changes and variable row heights. The remaining growth is worth profiling.
 upsert, and [the projection](../plugins/workspaces/chat/src/sidebar.rs) scans the
 thread list even for some single-session changes.
 
-## Remaining desktop work
-
-The current overrides are local to one sidebar file. Independent packages, a
-contribution registry, persisted ordering, scoped permissions and multiple view
-roots are future work. Extract the shared view contract before moving the header
-and composer. Scope IDs and callbacks by view and generation, keep one stable
-identity per placement, and test independent reload and failure. Reuse the same
-commands from shortcuts and controls. Keep cancellation and recovery reachable
-if a worker is slow or unavailable.
-
-| Region today | TSX owns | Host retains |
-|---|---|---|
-| [Window and welcome view](../crates/ui-rune/src/view.rs) | Workspace layout, sidebar position, header, empty state | Window chrome, drag regions, responsive geometry, focus and fallback |
-| [Composer](../crates/ui-rune/src/view.rs) | Toolbar, worktree and folder triggers, Send/Steer placement, status layouts | Editor and draft, popup menus, command availability, cancellation |
-| [Conversation](../crates/ui-rune/src/shared.rs) | Session binding, message decorations, surrounding panels and actions | Stream, Markdown, selection, paging, scroll anchoring |
-| [Notices and recovery](../crates/ui-rune/src/shared.rs) | Optional contextual help and placement around protected controls | Approval content and decisions, reachable Stop, diagnostics, safe mode |
-
 ## How to catch regressions
 
 - **Every test run.** `make test-sidebar` and `make test` check patch shape, keyed
   moves, decoration reads and offscreen updates. Preserve the native draft test and
-  desktop live-reload test. Add an assertion that a sidebar edit leaves the timeline
-  and focused editor untouched as each new region moves over.
+  desktop live-reload test. The [cross-region test](../apps/desktop/tests/contributions.rs)
+  covers shared preferences, profile changes and native command aliases.
 - **Every renderer change.** Compare the size matrix on the same release runner.
   Record several runs per revision, including hardware and toolchain. Establish
   normal variance before enforcing numeric timing thresholds. Track p95, mount bytes

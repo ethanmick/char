@@ -123,6 +123,40 @@ fn unsaved() -> Failure {
 }
 
 impl Chat {
+    /// Bind a second view to a known session, without modifying navigation,
+    /// drafts or the active subscription of the originating view. Run the
+    /// returned driver off the UI thread and apply its events only to this
+    /// Chat. Dropping the Chat releases its observer, never the running turn.
+    pub fn observe(&self, id: SessionRef) -> char_api::Result<(Self, Driver)> {
+        let unavailable = || {
+            Failure::new(
+                "chat.observe",
+                "This chat is unavailable. Reconnect to its host and try again.",
+                format!("Open independent view: session {id} absent from attached catalog"),
+            )
+        };
+        if !self.threads.iter().any(|t| t.id == id) {
+            return Err(unavailable());
+        }
+        let (routes, driver) = self
+            .routes
+            .as_ref()
+            .ok_or_else(unavailable)?
+            .observe(id.runtime)?;
+        let mut chat = Self::with_routes(routes);
+        chat.dev_copy = self.dev_copy;
+        chat.selected = Some(id);
+        Ok((chat, driver))
+    }
+
+    /// Wait for the initial snapshot before offering an editor or commands.
+    pub fn loading(&self) -> bool {
+        self.selected.is_some_and(|id| {
+            self.opening.contains(&id.runtime)
+                || (self.current().is_none() && self.error().is_none())
+        })
+    }
+
     pub fn add_host(
         &mut self,
         host: char_client::directory::Host,
@@ -186,8 +220,7 @@ impl Chat {
         self.open(runtime, Action::Folder(runtime, path));
     }
 
-    pub fn attach(routes: Routes, catalog: Catalog, first: Option<Snapshot>) -> Self {
-        let local = routes.local;
+    fn with_routes(routes: Routes) -> Self {
         let hosts = routes
             .names
             .iter()
@@ -200,11 +233,16 @@ impl Chat {
                 harnesses: HashSet::new(),
             })
             .collect();
-        let mut chat = Self {
+        Self {
             routes: Some(routes),
             hosts,
             ..Self::default()
-        };
+        }
+    }
+
+    pub fn attach(routes: Routes, catalog: Catalog, first: Option<Snapshot>) -> Self {
+        let local = routes.local;
+        let mut chat = Self::with_routes(routes);
         chat.apply(Event::Connected(catalog));
         if let Some(s) = first {
             chat.focus = Some(local);
@@ -547,6 +585,11 @@ impl Chat {
                 *t = thread;
             }
         } else {
+            if let Some(origin) = thread.session.project()
+                && !host.workspaces.iter().any(|w| w.path == origin)
+            {
+                self.post(runtime, Action::ResolveProject(runtime, origin.to_owned()));
+            }
             self.threads.insert(0, thread);
         }
     }
@@ -697,7 +740,8 @@ impl Chat {
             }
             Event::Delta(id, revision, text) => {
                 if self.selected == Some(id) {
-                    char_client::append(&mut self.items, &Change::Delta(text));
+                    let turn = self.current().and_then(|t| t.session.guard.run);
+                    char_client::append_timed(&mut self.items, &Change::Delta(text), turn, 0);
                     if let Some(t) = self.threads.iter_mut().find(|t| t.id == id) {
                         t.session.revision = revision;
                     }
@@ -733,7 +777,17 @@ impl Chat {
                         self.draft_version = session.guard.draft;
                     }
                     if let Some(c) = change {
-                        char_client::append(&mut self.items, &c);
+                        let turn = session
+                            .guard
+                            .run
+                            .or_else(|| self.current().and_then(|t| t.session.guard.run));
+                        if matches!(c, Change::Finished)
+                            && let Some(item) = self.items.last_mut()
+                            && item.kind == char_api::Kind::Assistant
+                        {
+                            item.info.updated_ms = session.updated_ms;
+                        }
+                        char_client::append_timed(&mut self.items, &c, turn, session.updated_ms);
                         if let Change::Failed(error) | Change::CleanupFailed(error) = c {
                             self.errors.insert(id, error);
                         }

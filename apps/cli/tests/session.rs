@@ -166,3 +166,48 @@ fn missing_harness_leaves_history_and_drafts_accessible() -> Result<()> {
     assert_eq!(missing.history(id, None, 20)?.len(), 2);
     Ok(())
 }
+
+#[test]
+fn tool_calls_and_adjacent_agent_messages_keep_their_turn_on_replay() -> Result<()> {
+    use char_api::{ToolAction, ToolPhase};
+    let dir = TempDir::new().unwrap();
+    let mut rt = open(&dir);
+    let id = rt.create(ID, "Activity")?.id;
+    let first = rt.dispatch(id, message("tools"))?.revision;
+    let change = rt.tick()?.remove(0).change;
+    assert!(matches!(change,Change::Tool(ref t) if t.phase==ToolPhase::Running));
+    drain(&mut rt);
+    let second = rt.dispatch(id, message("messages"))?.revision;
+    drain(&mut rt);
+    drop(rt);
+    let reloaded = open(&dir);
+    let page = reloaded.history(id, None, 3)?;
+    assert_eq!(
+        page.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(),
+        ["messages", "First note", "Second note"]
+    );
+    assert!(page.iter().all(|i| i.info.turn == Some(second)));
+    let previous = reloaded.history(id, Some(page[0].id), 10)?;
+    assert_eq!(previous.len(), 6);
+    assert!(
+        previous
+            .iter()
+            .all(|i| i.info.turn == Some(first) && i.info.created_ms > 0)
+    );
+    let read = previous[2].info.tool.as_ref().unwrap();
+    assert_eq!(read.phase, ToolPhase::Completed);
+    assert_eq!(
+        read.call_id,
+        previous[1].info.tool.as_ref().unwrap().call_id
+    );
+    assert_eq!(read.duration_ms, Some(25));
+    assert!(matches!(
+        read.action,
+        ToolAction::Command { read: true, .. }
+    ));
+    assert_eq!(read.output.as_deref(), Some("Simulated output"));
+    let old: char_api::Item =
+        serde_json::from_str(r#"{"id":1,"kind":"Tool","text":"legacy"}"#).unwrap();
+    assert_eq!(old.info, Default::default());
+    Ok(())
+}

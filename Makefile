@@ -1,4 +1,4 @@
-.PHONY: ios-demo dev dev-cli dev-ember dev-db ember ember-separate bench-sidebar sidebar sidebar-grouped sidebar-restore test-sidebar desktop cli build release test test-ui help remote ios ios-build ios-device ios-install
+.PHONY: ui-inspect ui-show ui-init ui-restore ui-types ios-demo dev dev-cli dev-ember dev-db ember ember-separate bench-sidebar sidebar sidebar-grouped sidebar-restore test-sidebar desktop cli build release test test-ui help remote ios ios-build ios-device ios-install
 
 desktop: ## Build and run the desktop app
 	cargo run --locked -p char-desktop
@@ -15,6 +15,22 @@ dev-db: ## Print the path of a fresh database copy without running migrations
 dev dev-cli dev-ember dev-db:
 	@./scripts/dev $@
 
+VIEW ?= Chat
+ui-inspect: ## List installed UI views, slots, plugins, commands and active shell
+	cargo run --quiet --locked -p char-desktop -- ui inspect
+
+ui-show: ## Print the bundled source for VIEW (default Chat)
+	cargo run --quiet --locked -p char-desktop -- ui show "$(VIEW)"
+
+ui-init: ## Export VIEW into the current profile without overwriting edits
+	cargo run --quiet --locked -p char-desktop -- ui init "$(VIEW)"
+
+ui-restore: ## Archive a VIEW override and use its bundled version
+	cargo run --quiet --locked -p char-desktop -- ui restore "$(VIEW)"
+
+ui-types: ## Print the installed TypeScript API
+	cargo run --quiet --locked -p char-desktop -- ui types
+
 sidebar: ## Export the bundled sidebar into this profile without overwriting edits
 	cargo run --quiet --locked -p char-desktop -- sidebar init
 
@@ -29,7 +45,7 @@ bench-sidebar: ## Compare release worker layouts (default 1,000 sessions, overri
 	node packages/ui/bench.mjs "$${CARGO_TARGET_DIR:-target}/release/char-desktop" $(SIZES)
 
 test-sidebar: ## Check the TSX API and incremental renderer
-	cargo build --locked -p char-sidebar
+	cargo build --locked -p char-ui-runtime
 	npm --prefix packages/ui test
 
 cli: ## Build and run the terminal app
@@ -51,7 +67,7 @@ test: ## Run all offline tests, including headless UI tests
 	npm --prefix packages/ui test
 
 test-ui: ## Run just the headless desktop tests
-	cargo test --locked -p char-desktop --features scripted --test ui
+	cargo test --locked -p char-desktop --features scripted --test ui --test contributions --test comparison --test conversation --test customize --test reload
 
 remote: ## Run the foreground application server with SSH bridge access
 	cargo run --locked -p char -- serve --share

@@ -6,49 +6,127 @@ import reconciler from "react-reconciler";
 import { ConcurrentRoot, DefaultEventPriority } from "react-reconciler/constants";
 export { React };
 // Describe only public data. Never serialize closures, children or React internals.
-const kinds = new Set(["Sidebar", "Box", "ScrollView", "Pressable", "Text", "Icon", "SearchInput", "Browser"]);
-const layout = ["height", "width", "grow", "gap", "px", "pt", "radius", "fill", "border", "center"];
+const kinds = new Set([
+  "TextInput",
+  "Region",
+  "Mount",
+  "Editor",
+  "Spinner",
+  "Protection",
+  "Conversation",
+  "Markdown",
+  "Menu",
+  "Sidebar",
+  "Box",
+  "ScrollView",
+  "Pressable",
+  "Text",
+  "Icon",
+  "SearchInput",
+  "Browser",
+]);
+const layout = [
+  "height",
+  "width",
+  "grow",
+  "gap",
+  "px",
+  "pt",
+  "radius",
+  "fill",
+  "border",
+  "center",
+  "pb",
+  "py",
+  "full",
+  "fillHeight",
+  "maxWidth",
+  "wrap",
+  "drag",
+  "align",
+  "justify",
+  "shadow",
+  "help",
+  "control",
+  "multiline",
+  "selectable",
+];
 function propsOf(type, p) {
   if (!kinds.has(type)) throw Error("Unknown native component");
   const props = {};
   for (const key of layout) if (p[key] !== undefined) props[key] = p[key];
   switch (type) {
-    case "Box": return { ...props, direction: p.direction };
-    case "ScrollView": return { ...props, rowHeight: p.rowHeight };
+    case "Box":
+      return { ...props, direction: p.direction };
+    case "TextInput":
+      return { ...props, label: p.label, placeholder: p.placeholder, initial: p.defaultValue };
+    case "Mount":
+      return { ...props, name: p.name, session: p.session?.id ?? p.session };
+    case "Conversation":
+      return { ...props, placement: p.placement, presentation: p.presentation ?? {}, session: p.session?.id ?? p.session };
+    case "Editor":
+      return { ...props, placeholder: p.placeholder, session: p.session, label: p.label };
+    case "Markdown":
+      return { ...props, source: p.source };
+    case "Menu":
+      return { ...props, label: p.label, value: p.value, options: p.options, command: p.command, editor: p.editor };
+
+    case "ScrollView":
+      return { ...props, rowHeight: p.rowHeight };
     case "Pressable":
       if (p.command ? p.onClick != null : typeof p.onClick !== "function") throw Error("Missing click handler");
-      return { ...props, command: p.command, target: p.target, label: p.label, disabled: !!p.disabled, active: !!p.active };
-    case "Text": return { ...props, text: p.children, target: p.target, size: p.size, weight: p.weight, color: p.color };
-    case "Icon": return { ...props, icon: p.name, size: p.size, color: p.color };
-    default: return props;
+      return {
+        ...props,
+        command: p.command,
+        target: p.target,
+        label: p.label,
+        disabled: !!p.disabled,
+        active: !!p.active,
+      };
+    case "Text":
+      return { ...props, text: p.children, target: p.target, size: p.size, weight: p.weight, color: p.color };
+    case "Icon":
+      return { ...props, icon: p.name, size: p.size, color: p.color };
+    default:
+      return props;
   }
 }
-const no = () => false, noop = () => {}, identity = (x) => x;
+const no = () => false,
+  noop = () => {},
+  identity = (x) => x;
 export function create(rootType = "Sidebar") {
   const mobile = rootType === "View";
   function describe(type, props) {
     if (!mobile) return propsOf(type, props);
     switch (type) {
-      case "View": return {};
-      case "Box": return { direction: props.direction, gap: props.gap };
-      case "Text": return { text: props.children };
+      case "View":
+        return {};
+      case "Box":
+        return { direction: props.direction, gap: props.gap };
+      case "Text":
+        return { text: props.children };
       case "Pressable":
         if (typeof props.onClick !== "function") throw Error("Missing click handler");
         return { label: props.label };
-      case "Picker": case "Toggle":
+      case "Picker":
+      case "Toggle":
         if (typeof props.onChange !== "function") throw Error("Missing change handler");
         return { label: props.label, value: props.value };
-      default: throw Error("Unknown native component");
+      default:
+        throw Error("Unknown native component");
     }
   }
-  let priority = 0, error;
-  let nextId = 0, ops = [];
+  let priority = 0,
+    error;
+  let nextId = 0,
+    ops = [];
   const container = { id: 0, children: [] };
   const handlers = new Map();
   const ranges = new Map();
   const editors = new Set();
   function bind({ id, type, props }) {
     if (mobile && (type === "Picker" || type === "Toggle")) handlers.set(id, props.onChange);
+    if (type === "Menu" || type === "TextInput") handlers.set(id, props.onChange);
     if (type === "Pressable") handlers.set(id, props.onClick);
     if (type === "ScrollView") ranges.set(id, props.onRange);
     if (type === "SearchInput") editors.add(id);
@@ -57,7 +135,7 @@ export function create(rootType = "Sidebar") {
     if (parent.id === 0 ? child.type !== rootType : child.type === rootType) {
       throw Error("Expected one Sidebar root");
     }
-    if (parent.id && ![rootType, "Box", "Pressable", "ScrollView"].includes(parent.type)) {
+    if (parent.id && ![rootType, "Box", "Pressable", "ScrollView", "Menu"].includes(parent.type)) {
       throw Error("Unexpected child");
     }
   }
@@ -107,14 +185,17 @@ export function create(rootType = "Sidebar") {
     resetAfterCommit: noop,
     detachDeletedInstance: noop,
     createInstance: (type, props) => ({ id: ++nextId, type, props, children: [] }),
-    createTextInstance: () => { throw Error("Use Text for strings"); },
-    shouldSetTextContent: type => type === "Text",
+    createTextInstance: () => {
+      throw Error("Use Text for strings");
+    },
+    shouldSetTextContent: (type) => type === "Text",
     finalizeInitialChildren: no,
     commitUpdate: (node, type, prev, next) => {
       node.props = next;
       bind(node);
-      const a = describe(type, prev), b = describe(type, next);
-      const changed = [...new Set([...Object.keys(a), ...Object.keys(b)])].filter(k => a[k] !== b[k]);
+      const a = describe(type, prev),
+        b = describe(type, next);
+      const changed = [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => a[k] !== b[k]);
       if (changed.length === 1 && changed[0] === "text") {
         ops.push({ op: "text", id: node.id, text: b.text });
       } else if (changed.length) {
@@ -128,7 +209,9 @@ export function create(rootType = "Sidebar") {
     removeChildFromContainer: remove,
     insertBefore: insert,
     insertInContainerBefore: insert,
-    clearContainer: c => { while (c.children.length) remove(c, c.children.at(-1)); },
+    clearContainer: (c) => {
+      while (c.children.length) remove(c, c.children.at(-1));
+    },
     getCurrentUpdatePriority: () => priority,
     setCurrentUpdatePriority: (v) => {
       priority = v;
@@ -163,12 +246,16 @@ export function create(rootType = "Sidebar") {
     fail,
     noop,
   );
-  return function update(element, click, range, notify) {
+  return function update(element, click, range, notify, action = (fn) => fn()) {
     error = null;
     renderer.flushSyncFromReconciler(() => {
       if (click) {
         try {
-          const result = mobile ? handlers.get(click.id)(click.value) : handlers.get(click)?.();
+          const result = action(() =>
+            mobile || typeof click === "object"
+              ? handlers.get(click.id)?.(click.value)
+              : handlers.get(click)?.(),
+          );
           if (result?.then) throw Error();
         } catch {
           throw Error("Button callback failed");
@@ -194,7 +281,7 @@ export function create(rootType = "Sidebar") {
       let remaining = 48;
       function snapshot({ id, type, children, props }, depth) {
         if (--remaining < 0 || depth > 8) throw Error("View size");
-        return { id, type, ...describe(type, props), children: children.map(c => snapshot(c, depth + 1)) };
+        return { id, type, ...describe(type, props), children: children.map((c) => snapshot(c, depth + 1)) };
       }
       return snapshot(container.children[0], 0);
     }

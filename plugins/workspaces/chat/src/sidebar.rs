@@ -42,15 +42,21 @@ fn summary(chat: &Chat, thread: &Thread, query: &str) -> Option<Value> {
             return None;
         }
     }
+    let host = chat.hosts.iter().find(|h| h.id == id.runtime)?;
     let workspace = s
         .workspace
-        .as_ref()
-        .and_then(|path| {
-            chat.hosts
-                .iter()
-                .find(|h| h.id == id.runtime)
-                .map(|h| h.workspace_name(path))
-        })
+        .as_deref()
+        .map(|path| host.workspace_name(path))
+        .unwrap_or_default();
+    // Workspace IDs belong to one runtime. Keep the source project's stable
+    // registration distinct from both the checkout and its display suffix.
+    let project = s
+        .project()
+        .and_then(|path| host.workspaces.iter().find(|w| w.path == path))
+        .map(|w| format!("{}/{}", w.id.runtime, w.id.workspace));
+    let project_name = s
+        .project()
+        .map(|path| host.workspace_name(path))
         .unwrap_or_default();
     let activity = match s.activity {
         Activity::AwaitingApproval => "review",
@@ -59,6 +65,7 @@ fn summary(chat: &Chat, thread: &Thread, query: &str) -> Option<Value> {
         Activity::Idle => "idle",
     };
     Some(json!({"id":id.to_string(),"title":title,"host":id.runtime,
+        "project": project, "projectName": project_name, "created": s.id, "recent": s.updated_ms,
         "harness":s.harness,"matchesDraft":matches_draft,"archived":s.setup.archived,"workspace":workspace,"activity":activity,"unread":chat.unread.contains(&id)}))
 }
 
@@ -167,7 +174,16 @@ impl Projection {
                 {
                     continue;
                 }
-                if let Some(row) = summary(chat, thread, &needle) {
+                if let Some(mut row) = summary(chat, thread, &needle) {
+                    // Streaming updates the durable response time. A later
+                    // draft save or search must not leak those token updates
+                    // into the sidebar. Reorder when the run changes state.
+                    if thread.busy()
+                        && let Some(previous) = self.rows.get(&id)
+                        && previous["activity"] == row["activity"]
+                    {
+                        row["recent"] = previous["recent"].clone();
+                    }
                     if self.rows.get(&id) != Some(&row) {
                         reorder |= self.rows.insert(id, row.clone()).is_none();
                         upsert.push(row);

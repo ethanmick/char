@@ -266,6 +266,12 @@ impl Worker {
         } else {
             None
         };
+        let (change, tool) = match change {
+            Some(Change::Tool(tool)) => {
+                (Some(Change::Added(Kind::Tool, tool.summary())), Some(tool))
+            }
+            other => (other, None),
+        };
         for observer in self.observers.values() {
             let full = observer.selected == Some(id);
             if !full && matches!(change, Some(Change::Checkpoint)) {
@@ -273,6 +279,7 @@ impl Worker {
             }
             observer.updates.push(Notice::Changed {
                 session: Box::new(session.clone()),
+                tool: if full { tool.clone() } else { None },
                 change: if full { change.clone() } else { None },
                 draft: if full { draft.clone() } else { None },
             });

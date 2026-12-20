@@ -44,6 +44,7 @@ pub enum Write<'a> {
         create: Option<&'a Session>,
     },
     Record(Kind, &'a str),
+    Tool(&'a char_api::ToolActivity),
     Delta(&'a str),
     Checkpoint(&'a Archive),
     Failed {
@@ -98,8 +99,11 @@ pub trait Harness: Send {
 pub enum Output {
     Pending,
     Text(String),
+    /// Start a distinct agent message even immediately after another.
+    Message(String),
     Approval(String),
     Tool(String),
+    Activity(Box<char_api::ToolActivity>),
     Checkpoint(Archive),
     Rejected(Failure),
     Failed(Failure),
@@ -429,6 +433,14 @@ impl<S: Storage> Runtime<S> {
         for (&id, run) in &mut self.runs {
             let (revision, change) = match run.poll() {
                 Output::Pending => continue,
+                Output::Message(body) => {
+                    let revision = self.store.write(
+                        id,
+                        Activity::Running,
+                        Write::Record(Kind::Assistant, &body),
+                    )?;
+                    (revision, Change::Added(Kind::Assistant, body))
+                }
                 Output::Text(delta) => {
                     let rev = self
                         .store
@@ -457,6 +469,12 @@ impl<S: Storage> Runtime<S> {
                     )?;
                     finished.push(id);
                     (rev, Change::Failed(error))
+                }
+                Output::Activity(tool) => {
+                    let rev = self
+                        .store
+                        .write(id, Activity::Running, Write::Tool(&tool))?;
+                    (rev, Change::Tool(tool))
                 }
                 Output::Tool(text) => {
                     let rev = self.store.write(

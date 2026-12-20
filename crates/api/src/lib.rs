@@ -41,6 +41,9 @@ pub enum Activity {
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Session {
+    /// Unix milliseconds on the owning runtime. Zero for pre-timing history.
+    #[serde(default)]
+    pub updated_ms: i64,
     pub id: SessionId,
     pub title: String,
     pub workspace: Option<std::path::PathBuf>,
@@ -92,7 +95,67 @@ pub enum Kind {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolActivity {
+    pub call_id: String,
+    pub phase: ToolPhase,
+    pub action: ToolAction,
+    pub duration_ms: Option<u64>,
+    pub exit_code: Option<i64>,
+    /// Bounded preview for native disclosure. Never included in view projections.
+    pub output: Option<String>,
+}
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ToolPhase {
+    Running,
+    Completed,
+    Failed,
+    Interrupted,
+}
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ToolAction {
+    Command { command: String, read: bool },
+    Edit { paths: Vec<String> },
+    Mcp { server: String, tool: String },
+    Search { query: String },
+}
+impl ToolActivity {
+    pub fn summary(&self) -> String {
+        let action = match &self.action {
+            ToolAction::Command { command, .. } => command.clone(),
+            ToolAction::Edit { paths } => format!("Edit {}", paths.join(", ")),
+            ToolAction::Mcp { server, tool } => format!("{server} / {tool}"),
+            ToolAction::Search { query } => format!("Search {query}"),
+        };
+        let status = match self.phase {
+            ToolPhase::Running => "running",
+            ToolPhase::Completed => "completed",
+            ToolPhase::Failed => "failed",
+            ToolPhase::Interrupted => "interrupted",
+        };
+        format!(
+            "{status} · {}",
+            action.chars().take(500).collect::<String>()
+        )
+    }
+}
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct ItemInfo {
+    #[serde(default)]
+    pub turn: Option<i64>,
+    #[serde(default)]
+    pub created_ms: i64,
+    #[serde(default)]
+    pub updated_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<Box<ToolActivity>>,
+}
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Item {
+    #[serde(flatten)]
+    pub info: ItemInfo,
     pub id: i64,
     pub kind: Kind,
     pub text: String,
@@ -144,6 +207,7 @@ pub enum Change {
     DraftSaved,
     Duplicate,
     Added(Kind, String),
+    Tool(Box<ToolActivity>),
     Delta(String),
     Checkpoint,
     Failed(Failure),

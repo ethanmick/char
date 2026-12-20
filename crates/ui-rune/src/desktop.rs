@@ -1,5 +1,7 @@
-#[path = "sidebar.rs"]
-mod sidebar;
+#[path = "regions.rs"]
+mod regions;
+#[path = "renderer.rs"]
+mod renderer;
 #[path = "view.rs"]
 mod view;
 use char_api::{Change, Failure, Kind, Result};
@@ -24,20 +26,37 @@ pub struct Window {
     background: bool,
     profile: Profile,
     on_recovery: Option<Box<dyn FnOnce()>>,
-    chat: Chat,
+    pub(crate) chat: Chat,
+    pub(crate) transcript: crate::conversation::Cache,
+    pub(crate) disclosure_revision: u64,
+    pub(crate) expanded: std::collections::HashSet<String>,
+    pub(crate) pane_id: String,
+    panes: std::collections::HashMap<String, Window>,
+    observer_epoch: u64,
+    regions: std::collections::HashMap<&'static str, renderer::View>,
+    visible: std::cell::RefCell<std::collections::HashSet<String>>,
+    dimensions: Cell<(u32, u32)>,
+    view_revision: Cell<u64>,
+    projected: Cell<Option<regions::ProjectionKey>>,
+    item_revision: Cell<u64>,
+    projected_items: Cell<Option<u64>>,
+    menu_shortcuts: Vec<char_ui_runtime::registry::Shortcut>,
     input: TextEdit,
     search: TextEdit,
-    sidebar: sidebar::Sidebar,
-    override_path: Option<std::path::PathBuf>,
+    find_on_open: bool,
+    last_editor: Option<String>,
+    sidebar: renderer::Sidebar,
+    ui_dir: Option<std::path::PathBuf>,
     narrow: Cell<bool>,
+    right_rail: Cell<bool>,
     hidden: bool,
     drawer: bool,
     choosing: bool,
     archived: bool,
     copied_path: bool,
     details: bool,
-    copied: Option<i64>,
-    timeline_version: u64,
+    pub(crate) copied: Option<i64>,
+
     worker: Option<thread::JoinHandle<()>>,
     start: Option<Start>,
     handle: Option<rune::AppHandle<Window>>,
@@ -73,8 +92,7 @@ impl Window {
                 self.input = TextEdit::new(chat.draft.clone());
                 self.input.focused = true;
                 self.chat = chat;
-                self.sidebar
-                    .start(self.override_path.clone(), handle.clone());
+                self.mount_views(handle.clone());
                 self.archived = self
                     .chat
                     .current()
@@ -97,7 +115,7 @@ impl Window {
         }
         self.profile = Profile::Separate;
         // Never load the primary profile's local code in another profile.
-        self.override_path = None;
+        self.ui_dir = None;
         self.retry(tx);
     }
 
@@ -152,17 +170,18 @@ impl Window {
         // of changes that produce items. Snapshots and streaming deltas can
         // also replace or extend text without changing the item count.
         let before = self.chat.items.len();
-        let replaces_text = match &event {
-            Event::Open(..) => true,
-            Event::Delta(id, ..) => Some(*id) == self.chat.selected,
-            Event::Changed(_, _, Some(Change::Delta(_)), _) => changed == self.chat.selected,
-            _ => false,
-        };
+        let finished = matches!(
+            &event,
+            Event::Changed(_, _, Some(Change::Finished | Change::Failed(_)), _)
+        ) && changed == self.chat.selected;
         let configured = matches!(&event, Event::Changed(runtime,session,Some(Change::SetupChanged|Change::CleanupFailed(_)),_) if self.chat.selected.is_some_and(|id|id.runtime==*runtime&&id.session==session.id));
         let was_working = self.chat.progress().is_some();
         self.chat.apply(event);
-        if replaces_text || before != self.chat.items.len() {
-            self.timeline_version += 1;
+        if !delta || before != self.chat.items.len() {
+            self.view_revision.set(self.view_revision.get() + 1);
+            if before != self.chat.items.len() || opening.is_some() || configured || finished {
+                self.item_revision.set(self.item_revision.get() + 1);
+            }
         }
         let opened = opening.is_some() && opening == self.chat.selected;
         if opened || configured {
@@ -176,13 +195,21 @@ impl Window {
         if opened || self.input.text.as_str() != self.chat.draft {
             self.input = TextEdit::new(self.chat.draft.clone());
         }
+        // A late Open must not undo a newer Find shortcut or swallow its text.
+        let keep_search = opened && std::mem::take(&mut self.find_on_open);
         if opened {
             self.chat.close_browser();
             self.choosing = false;
-            self.drawer = false;
+            if !keep_search {
+                self.drawer = false;
+            }
             self.details = false;
             self.copied = None;
-            self.search = TextEdit::new("");
+            self.expanded.clear();
+            self.disclosure_revision += 1;
+            if !keep_search {
+                self.search = TextEdit::new("");
+            }
             tx.instant();
         }
         if !delta {
@@ -197,7 +224,9 @@ impl Window {
         }
         if opened || sent || configured || (was_working && self.chat.progress().is_none()) {
             tx.focus(
-                if self
+                if keep_search {
+                    "search"
+                } else if self
                     .chat
                     .current()
                     .is_some_and(|t| t.session.setup.archived)
@@ -213,6 +242,7 @@ impl Window {
     }
 
     fn new_chat(&mut self, tx: &mut Tx) {
+        self.find_on_open = false;
         self.chat.close_browser();
         if self.chat.multi() {
             self.choosing = !self.choosing;
@@ -267,6 +297,19 @@ impl Window {
         );
     }
 
+    fn submit_bound(&mut self, key: &str, tx: &mut Tx) {
+        if let Some(p) = self.pane_mut(key)
+            && p.chat.can_send()
+        {
+            p.chat.send();
+            if p.input.text.as_str() != p.chat.draft {
+                p.input = TextEdit::new(p.chat.draft.clone());
+            }
+            self.projected.set(None);
+            tx.focus(key.to_owned(), false);
+        }
+    }
+
     fn send(&mut self, tx: &mut Tx) {
         self.details = false;
         self.chat.send();
@@ -292,28 +335,91 @@ impl Window {
         if !self.chat.connected() && !matches!(e.key, Key::Command('q' | 'w') | Key::Escape) {
             return false;
         }
-        match e.key {
-            Key::Command('n') => self.new_chat(tx),
-            Key::Command('o') => self.folder(tx),
-            Key::Command('b') => self.toggle(tx),
-            Key::Command('f') => {
-                // Repeated ⌘F must keep the temporary editor until SearchInput mounts.
-                self.sidebar.finding |= self.choosing;
-                self.choosing = false;
-                self.hidden = false;
-                self.drawer = self.narrow.get();
-                tx.focus("search", false);
+        use char_ui_runtime::Command;
+        // Resolve the focused editor *before* checking availability. An idle
+        // secondary pane must never send a shortcut to a busy primary pane.
+        let focused = tx
+            .focused_path()
+            .and_then(|path| {
+                path.rsplit('/').find_map(|part| {
+                    part.strip_prefix("input-")
+                        .or_else(|| part.strip_prefix("composer-"))
+                        .filter(|id| renderer::session_ref(id).is_some())
+                })
+            })
+            .map(str::to_owned)
+            .or_else(|| {
+                // Rune consumes the first Escape when leaving a text field.
+                // Retain that field's scope while no other editor has focus.
+                if !matches!(e.key, Key::Escape)
+                    || tx.focused().is_some()
+                    || !self.search.text.is_empty()
+                {
+                    return None;
+                }
+                self.last_editor
+                    .clone()
+                    .filter(|id| self.panes.contains_key(&format!("input-{id}")))
+            });
+        if let Some((cmd, mut target)) = regions::shortcut(e, &self.menu_shortcuts) {
+            if let Some(id) = focused.as_deref() {
+                match cmd {
+                    Command::Send | Command::Stop => target = id.into(),
+                    Command::Archive
+                    | Command::Restore
+                    | Command::Configure
+                    | Command::Prompt
+                    | Command::CopyPath => {
+                        let key = format!("input-{id}");
+                        if let Some(p) = self.pane_mut(&key) {
+                            renderer::dispatch(p, tx, cmd, &target);
+                            tx.focus(key, false);
+                            self.projected.set(None);
+                        }
+                        return true;
+                    }
+                    _ => {}
+                }
             }
+            renderer::dispatch(self, tx, cmd, &target);
+            return true;
+        }
+        if matches!(e.key, Key::Escape) {
+            self.find_on_open = false;
+            // A notice can also belong to a read-only timeline without an editor.
+            // Only the focused notice or editor may consume Escape for Details.
+            let scope = tx
+                .focused_path()
+                .and_then(|path| {
+                    path.rsplit('/')
+                        .find_map(|part| part.strip_prefix("notices-"))
+                })
+                .map(str::to_owned)
+                .or_else(|| focused.as_ref().map(|id| format!("input-{id}")))
+                .unwrap_or_default();
+            if let Some(pane) = self.pane_mut(&scope)
+                && pane.details
+                && pane.chat.error().is_some()
+            {
+                pane.details = false;
+                return true;
+            }
+        }
+        match e.key {
             Key::Command('w') if self.background => tx.close_window(),
             Key::Command('q') | Key::Command('w') => tx.quit(),
-            Key::Escape if self.details => self.details = false,
             Key::Escape if self.choosing => self.choosing = false,
             Key::Escape if self.drawer => self.drawer = false,
+            Key::Escape if focused.is_some() => {
+                renderer::dispatch(self, tx, Command::Stop, focused.as_deref().unwrap());
+            }
             Key::Escape if !self.search.text.is_empty() => {
                 self.search = TextEdit::new("");
                 tx.focus("input", false);
             }
-            Key::Escape if self.chat.current().is_some_and(|t| t.busy()) => self.chat.stop(),
+            Key::Escape if self.chat.current().is_some_and(|t| t.busy()) => {
+                renderer::dispatch(self, tx, char_ui_runtime::Command::Stop, "")
+            }
             _ => return false,
         }
         self.sync_sidebar();
@@ -321,14 +427,14 @@ impl Window {
     }
 }
 
-pub fn run(start: fn() -> Result<(Chat, Driver)>, override_path: Option<std::path::PathBuf>) {
-    workspace(move |_| start(), override_path, None).run();
+pub fn run(start: fn() -> Result<(Chat, Driver)>, ui_dir: Option<std::path::PathBuf>) {
+    workspace(move |_| start(), ui_dir, None).run();
 }
 
 /// The shell decides whether closing this window also quits the application.
 pub fn workspace(
     start: impl Fn(Profile) -> Result<(Chat, Driver)> + Send + 'static,
-    override_path: Option<std::path::PathBuf>,
+    ui_dir: Option<std::path::PathBuf>,
     background: Option<Profile>,
 ) -> rune::App<Window> {
     let spec = AppSpec {
@@ -341,7 +447,7 @@ pub fn workspace(
         background: background.is_some(),
         profile: background.unwrap_or_default(),
         start: Some(Box::new(start)),
-        override_path,
+        ui_dir,
         handle: Some(app.handle()),
         ..Window::default()
     };
