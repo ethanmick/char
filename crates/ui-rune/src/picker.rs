@@ -9,11 +9,6 @@ use rune_kit_core::glyphs as g;
 
 pub(super) enum Picker {
     Runtimes,
-    Rejected {
-        previous: Box<Picker>,
-        error: Failure,
-        details: bool,
-    },
     Folders(RuntimeId),
     Browse {
         runtime: RuntimeId,
@@ -26,6 +21,7 @@ pub(super) enum Picker {
 impl Window {
     pub(super) fn close_picker(&mut self) {
         self.picker = None;
+        self.choice_error = None;
         self.chat.close_browser();
     }
 
@@ -65,23 +61,14 @@ impl Window {
                 self.chat.global = None;
                 self.dismiss_picker(tx);
             }
-            Err(error) => match self.picker.take() {
-                None => {
-                    self.details = false;
-                    self.chat.global = Some(error);
-                }
-                Some(previous) => {
-                    self.picker = Some(Picker::Rejected {
-                        previous: match previous {
-                            Picker::Rejected { previous, .. } => previous,
-                            picker => Box::new(picker),
-                        },
-                        error,
-                        details: false,
-                    });
-                    tx.focus("back-choice", false);
-                }
-            },
+            Err(error) if self.picker.is_some() => {
+                self.choice_error = Some((error, false));
+                tx.focus("back-choice", false);
+            }
+            Err(error) => {
+                self.details = false;
+                self.chat.global = Some(error);
+            }
         }
     }
 
@@ -181,39 +168,37 @@ impl Picker {
         } else {
             panel.absolute((width - 308.) / 2., (height - 346.) / 2.)
         };
+        if let Some((error, details)) = &w.choice_error {
+            let back = t
+                .button("back-choice", "Back to folder selection")
+                .w_full()
+                .px(6.)
+                .child(icon(&g::CHEVRON_LEFT, 15.).color(t.muted))
+                .child(title("Back to folders", t))
+                .on_press(|w: &mut Window| {
+                    w.choice_error = None;
+                });
+            return panel.child(back).child(
+                col()
+                    .key("choice-error")
+                    .shrink()
+                    .min_h(0.)
+                    .scroll(ScrollSpec::default())
+                    .child(scoped_failure(
+                        Some(error),
+                        *details,
+                        t,
+                        |w: &mut Window, _| {
+                            if let Some((_, details)) = &mut w.choice_error {
+                                *details = !*details;
+                            }
+                        },
+                        None,
+                        "choice",
+                    )),
+            );
+        }
         let runtime = match self {
-            Self::Rejected { error, details, .. } => {
-                let back = t
-                    .button("back-choice", "Back to folder selection")
-                    .w_full()
-                    .px(6.)
-                    .child(icon(&g::CHEVRON_LEFT, 15.).color(t.muted))
-                    .child(title("Back to folders", t))
-                    .on_press(|w: &mut Window| {
-                        if let Some(Self::Rejected { previous, .. }) = w.picker.take() {
-                            w.picker = Some(*previous);
-                        }
-                    });
-                return panel.child(back).child(
-                    col()
-                        .key("choice-error")
-                        .shrink()
-                        .min_h(0.)
-                        .scroll(ScrollSpec::default())
-                        .child(scoped_failure(
-                            Some(error),
-                            *details,
-                            t,
-                            |w: &mut Window, _| {
-                                if let Some(Self::Rejected { details, .. }) = &mut w.picker {
-                                    *details = !*details;
-                                }
-                            },
-                            None,
-                            "choice",
-                        )),
-                );
-            }
             Self::Runtimes => None,
             Self::Folders(id) | Self::Browse { runtime: id, .. } => {
                 w.chat.hosts.iter().find(|h| h.id == *id && h.online)

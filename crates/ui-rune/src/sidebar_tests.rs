@@ -508,3 +508,54 @@ fn pending_command_preserves_browsed_directory_and_path_focus() {
         assert!(w.chat.draft.is_empty());
     });
 }
+
+#[test]
+fn back_from_busy_notice_restores_the_latest_remote_listing_or_error() {
+    for failed in [false, true] {
+        let (mut w, _driver) = picker_window();
+        let id = w.chat.selected.unwrap();
+        w.chat.archive();
+        w.picker = Some(picker::Picker::Browse {
+            runtime: id.runtime,
+            path: TextEdit::new("/before"),
+            error: None,
+            details: false,
+        });
+        let mut rt = Runtime::new(w, view::render, (580., 440.), Env::new(true, 1.));
+        rt.update(|w, tx| {
+            w.new_chat(tx);
+            if failed {
+                w.chat.global = Some(Failure::new(
+                    "test.browse",
+                    "Try another folder.",
+                    "list failed",
+                ));
+            } else {
+                w.chat.browsing = Some((
+                    id.runtime,
+                    char_api::client::Folders {
+                        path: "/after".into(),
+                        children: vec![],
+                    },
+                ));
+            }
+            w.browse_complete(failed);
+        });
+        rt.frame(0.);
+        rt.click("back-choice");
+        rt.frame(0.4);
+        rt.update(|w, _| {
+            let Some(picker::Picker::Browse { path, error, .. }) = &w.picker else {
+                panic!("lost browser");
+            };
+            assert!(w.chat.global.is_none());
+            if failed {
+                assert_eq!(error.as_ref().unwrap().site, "test.browse");
+                assert_eq!(path.text.as_str(), "/before");
+            } else {
+                assert!(error.is_none());
+                assert_eq!(path.text.as_str(), "/after");
+            }
+        });
+    }
+}
