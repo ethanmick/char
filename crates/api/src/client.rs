@@ -134,6 +134,9 @@ pub enum Notice {
     Changed {
         session: Box<Session>,
         change: Option<Change>,
+        // Kept beside Added(Tool, summary) for protocol v1 clients.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool: Option<Box<ToolActivity>>,
         draft: Option<String>,
     },
     Gap,

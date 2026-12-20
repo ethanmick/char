@@ -28,17 +28,21 @@ impl Client {
         let (routes, catalog, snapshot, driver) =
             char_host::workspace(local, folder, Default::default())?;
         let chat = Chat::attach(routes, catalog, snapshot);
+        Ok(Self::drive(chat, driver))
+    }
+
+    fn drive(chat: Chat, driver: char_chat::Driver) -> Self {
         let (tx, events) = mpsc::channel();
         let worker = thread::spawn(move || {
             driver(Box::new(move |event| {
                 let _ = tx.send(event);
             }))
         });
-        Ok(Self {
+        Self {
             chat,
             events,
             worker,
-        })
+        }
     }
 
     fn until(&mut self, ready: impl Fn(&Chat) -> bool) {
@@ -60,6 +64,52 @@ impl Client {
         self.chat.disconnect();
         self.worker.join().unwrap();
     }
+}
+
+#[test]
+fn independent_panes_can_follow_the_same_session_then_diverge() -> Result<()> {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let mut primary = Client::open(home.path(), project.path())?;
+    let first = primary.chat.selected.unwrap();
+    let (chat, driver) = primary.chat.observe(first)?;
+    let mut pane = Client::drive(chat, driver);
+    pane.until(|c| !c.loading());
+    assert_eq!(pane.chat.selected, Some(first));
+    primary.chat.edit("permission".into());
+    pane.until(|c| c.draft == "permission");
+    primary.chat.send();
+    for view in [&mut primary, &mut pane] {
+        view.until(|c| c.current().unwrap().session.activity == Activity::AwaitingApproval);
+    }
+    assert_eq!(primary.chat.items, pane.chat.items);
+    // Selecting a different session in the second pane leaves the first
+    // approval actionable. Only the bound conversation receives its answer.
+    pane.chat.new_chat(other.path().into());
+    pane.until(|c| c.selected != Some(first));
+    let second = pane.chat.selected.unwrap();
+    assert_eq!(first.runtime, second.runtime);
+    pane.chat.edit("other draft".into());
+    primary.until(|c| c.host().unwrap().workspaces.len() == 2);
+    assert_eq!(primary.chat.selected, Some(first));
+    assert!(primary.chat.draft.is_empty());
+    primary.chat.decide(false);
+    primary.until(|c| !c.current().unwrap().busy());
+    pane.until(|c| c.unread.contains(&first));
+    assert_eq!(pane.chat.selected, Some(second));
+    assert!(pane.chat.items.is_empty());
+    assert_eq!(pane.chat.draft, "other draft");
+    let (chat, driver) = primary.chat.observe(second)?;
+    let mut mirror = Client::drive(chat, driver);
+    mirror.until(|c| c.draft == "other draft");
+    mirror.close();
+    pane.chat.send();
+    pane.until(|c| !c.current().unwrap().busy() && !c.items.is_empty());
+    assert_eq!(primary.chat.items.last().unwrap().text, "Read skipped.");
+    pane.close();
+    primary.close();
+    Ok(())
 }
 
 #[test]
@@ -215,6 +265,12 @@ fn routing_survives_a_host_restart_and_keeps_equal_ids_separate() -> Result<()> 
     c.until(|chat| chat.selected == Some(remote_id));
     assert_ne!(local_id, remote_id);
     assert_eq!(local_id.session, remote_id.session);
+    let (chat, driver) = c.chat.observe(remote_id)?;
+    let mut remote_view = Client::drive(chat, driver);
+    remote_view.until(|chat| !chat.loading());
+    assert_eq!(remote_view.chat.hosts.len(), 1);
+    assert_eq!(remote_view.chat.hosts[0].id, runtime);
+    assert!(remote_view.chat.observe(local_id).is_err());
     c.chat.edit("perm".into());
     c.chat.edit("permission".into());
     c.chat.send();
@@ -226,6 +282,11 @@ fn routing_survives_a_host_restart_and_keeps_equal_ids_separate() -> Result<()> 
             .iter()
             .any(|t| t.id == remote_id && t.session.activity == Activity::AwaitingApproval)
     });
+    remote_view
+        .until(|chat| chat.current().unwrap().session.activity == Activity::AwaitingApproval);
+    assert_eq!(remote_view.chat.items.last().unwrap().kind, Kind::Approval);
+    assert_eq!(c.chat.selected, Some(local_id));
+    remote_view.close();
     c.chat.select(remote_id);
     c.until(|chat| chat.selected == Some(remote_id));
     drop(listener);
@@ -351,6 +412,7 @@ fn worktree_configuration_survives_restarts_and_new_chat_uses_the_project() -> R
         );
     }
     let mut client = Client::open(home.path(), &folder)?;
+    let project_id = client.chat.host().unwrap().workspaces[0].id;
     let id = client.chat.selected.unwrap();
     let base = client
         .chat
@@ -385,6 +447,22 @@ fn worktree_configuration_survives_restarts_and_new_chat_uses_the_project() -> R
         .clone()
         .unwrap();
     assert_ne!(cwd, folder);
+    let mut projection = char_chat::sidebar::Projection::default();
+    let snapshot = projection
+        .update(&client.chat, "", false, false, true, None)
+        .unwrap();
+    let row = &snapshot["upsert"][0];
+    assert_eq!(
+        row["project"],
+        format!("{}/{}", project_id.runtime, project_id.workspace)
+    );
+    assert_eq!(
+        row["projectName"],
+        folder.file_name().unwrap().to_string_lossy().as_ref()
+    );
+    assert_eq!(row["created"], id.session);
+    assert!(row["recent"].as_i64().unwrap() > 0);
+    assert!(!snapshot.to_string().contains(folder.to_str().unwrap()));
     client.chat.new_chat(client.chat.folder.clone());
     client.until(|c| c.selected != Some(id));
     let next = &client.chat.current().unwrap().session;

@@ -1,17 +1,56 @@
 //! Composition only. A different desktop renderer takes the same Chat and Driver.
 use char_api::{Failure, Result};
 use char_chat::{Chat, Driver};
-use char_ui_rune::Profile;
+use char_ui_rune::{
+    Profile,
+    shell::{self, Command, Project, Registration, Target, Workspace},
+};
 use std::path::PathBuf;
 
-fn start() -> Result<(Chat, Driver)> {
-    connect(None, Profile::Standard)
+const SHELLS: &[Registration] = &[shell::DESKTOP, char_ember::SHELL];
+
+fn select_shell(
+    root: Option<&std::path::Path>,
+    name: Option<&str>,
+) -> Result<(Registration, Profile)> {
+    let problem = |reason| {
+        Failure::new(
+            "desktop.shell.select",
+            "Char opened the desktop. Check your shell setting and reopen Char.",
+            reason,
+        )
+    };
+    let Some(root) = root else {
+        return Ok((shell::DESKTOP, Profile::Standard));
+    };
+    if name == Some("ember-separate") {
+        return Ok((char_ember::SHELL, Profile::Separate));
+    }
+    let profile = char_ui_runtime::registry::profile(root).map_err(problem)?;
+    let id = match (name, profile.get("shell")) {
+        (Some(id), _) => id,
+        (_, Some(value)) => value
+            .as_str()
+            .ok_or_else(|| problem("Read profile shell: expected a contribution ID"))?,
+        _ => shell::DESKTOP.id,
+    };
+    let shell = SHELLS
+        .iter()
+        .find(|s| s.id == id || (name.is_some() && s.alias == id))
+        .ok_or_else(|| problem("Select shell: no matching native registration"))?;
+    if shell.id != shell::DESKTOP.id
+        && profile["disabled"].as_array().is_some_and(|entries| {
+            entries
+                .iter()
+                .any(|v| v == shell.id || v == shell.id.split('#').next().unwrap())
+        })
+    {
+        return Err(problem("Select shell: contribution or package disabled"));
+    }
+    Ok((*shell, Profile::Standard))
 }
 
-fn connect(
-    ember: Option<&std::sync::OnceLock<char_ember::Project>>,
-    profile: Profile,
-) -> Result<(Chat, Driver)> {
+fn connect(shell: Registration, target: &Target, profile: Profile) -> Result<(Chat, Driver)> {
     let home = char_host::home().ok_or_else(|| {
         Failure::new(
             "desktop.profile",
@@ -54,54 +93,38 @@ fn connect(
             e,
         )
     })?;
-    let local = char_host::local(&home, &folder, false).map_err(|error| {
-        if ember.is_none() || error.site != "runtime.busy" {
-            return error;
-        }
-        let condition = format!(
-            "Open Ember: {} · {}",
-            error.site, error.condition
-        );
-        match profile {
-            Profile::Standard => Failure::new(
-                "ember.profile.busy",
-                "Ember can’t access your chats. Use a separate profile with its own chats, or quit Char when its work finishes and retry.",
-                condition,
-            ),
-            Profile::Separate => Failure::new(
-                "ember.separate.busy",
-                "The Ember profile is already in use. Open it from the menu bar or quit that instance and retry.",
-                condition,
-            ),
-        }
-    })?;
+    let local = char_host::local(&home, &folder, false)
+        .map_err(|e| (shell.connection_failure)(profile, e))?;
     let dev_copy = local.config.snapshot_through.is_some();
     let owner = local.owner.as_ref().map(|o| o.handle.clone());
     let runtime = local.client.runtime;
     let dir = char_client::directory::Directory::load(&home)?;
     let (routes, catalog, first, driver) = char_host::workspace(local, &folder, dir)?;
-    if let Some(target) = ember {
-        let _ = target.set(char_ember::Project {
-            profile_label: if dev_copy {
-                Some("Dev copy")
-            } else if profile == Profile::Separate {
-                Some("Ember profile")
-            } else {
-                None
-            },
-            folder,
-            connect: Box::new(move || {
-                let client = match &owner {
-                    Some(handle) => handle.attach()?,
-                    None => char_host::attach(&home)?,
-                };
-                if client.runtime != runtime {
-                    return Err(char_client::unexpected());
+    let _ = target.set(Project {
+        profile_label: if dev_copy {
+            Some("Dev copy")
+        } else if profile == Profile::Separate {
+            Some("Ember profile")
+        } else {
+            None
+        },
+        folder: folder.clone(),
+        dispatch: Box::new(move |command| {
+            let client = match &owner {
+                Some(handle) => handle.attach()?,
+                None => char_host::attach(&home)?,
+            };
+            if client.runtime != runtime {
+                return Err(char_client::unexpected());
+            }
+            let workspace = client.register(&folder)?;
+            match command {
+                Command::StartWorktree { text, operation } => {
+                    client.start_worktree(workspace.id, text, operation)
                 }
-                Ok(client)
-            }),
-        });
-    }
+            }
+        }),
+    });
     let mut chat = Chat::attach(routes, catalog, first);
     chat.dev_copy = dev_copy;
     Ok((chat, driver))
@@ -111,13 +134,31 @@ fn main() {
         return;
     }
     let first = std::env::args_os().nth(1);
-    if first.as_deref() == Some(std::ffi::OsStr::new("--sidebar-worker")) {
-        char_sidebar::worker_main();
+    if matches!(
+        first.as_deref().and_then(std::ffi::OsStr::to_str),
+        Some("--view-worker" | "--sidebar-worker")
+    ) {
+        char_ui_runtime::worker_main();
         return;
     }
     let ui = char_host::home().map(|home| home.join("ui"));
+    if first.as_deref() == Some(std::ffi::OsStr::new("ui")) {
+        let selected = select_shell(
+            ui.as_deref()
+                .filter(|_| std::env::var_os("CHAR_SAFE").is_none()),
+            std::env::var("CHAR_SHELL").ok().as_deref(),
+        )
+        .map_or(shell::DESKTOP.id, |(shell, _)| shell.id);
+        let shells: Vec<_> = SHELLS.iter().map(|s| s.id).collect();
+        let args: Vec<_> = std::env::args().skip(2).collect();
+        if let Err(error) = char_ui_runtime::manage::run(ui.as_deref(), &args, &shells, selected) {
+            eprintln!("Couldn’t complete the UI command. {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if first.as_deref() == Some(std::ffi::OsStr::new("sidebar")) {
-        if let Err(e) = char_sidebar::manage(ui.as_deref(), std::env::args().nth(2).as_deref()) {
+        if let Err(e) = char_ui_runtime::manage(ui.as_deref(), std::env::args().nth(2).as_deref()) {
             eprintln!("{e}");
             std::process::exit(1);
         }
@@ -149,27 +190,25 @@ fn main() {
         }
         return;
     }
-    let path = ui
-        .filter(|_| std::env::var_os("CHAR_SAFE").is_none())
-        .map(|dir| dir.join("Sidebar.tsx"));
-    let profile = match std::env::var("CHAR_SHELL").as_deref() {
-        Ok("ember") => Some(Profile::Standard),
-        Ok("ember-separate") => Some(Profile::Separate),
-        _ => None,
-    };
-    if let Some(profile) = profile
-        && std::env::var_os("CHAR_SAFE").is_none()
+    let ui = ui.filter(|_| std::env::var_os("CHAR_SAFE").is_none());
+    let choice = select_shell(ui.as_deref(), std::env::var("CHAR_SHELL").ok().as_deref());
+    let (shell, profile) = choice
+        .as_ref()
+        .copied()
+        .unwrap_or((shell::DESKTOP, Profile::Standard));
+    let path = ui.filter(|_| profile == Profile::Standard);
+    let target = Target::default();
+    let shared = target.clone();
+    let workspace = char_ui_rune::workspace(
+        move |profile| connect(shell, &shared, profile),
+        path,
+        shell.background.then_some(profile),
+    );
+    let workspace = Workspace::new(workspace);
+    if let Err(failure) = choice
+        && target.get().is_some()
     {
-        let path = path.filter(|_| profile == Profile::Standard);
-        let target = std::sync::Arc::new(std::sync::OnceLock::new());
-        let shared = target.clone();
-        let workspace = char_ui_rune::workspace(
-            move |profile| connect(Some(&shared), profile),
-            path,
-            Some(profile),
-        );
-        char_ember::run(workspace, target);
-    } else {
-        char_ui_rune::run(start, path);
+        workspace.handle().warn(failure);
     }
+    (shell.launch)(workspace, target);
 }

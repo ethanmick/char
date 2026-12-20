@@ -57,7 +57,7 @@ enum Answer {
         runtime: RuntimeId,
         capabilities: Vec<String>,
     },
-    Reply(Reply),
+    Reply(Box<Reply>),
 }
 
 fn read<T: serde::de::DeserializeOwned>(reader: &mut impl BufRead) -> Result<T> {
@@ -102,9 +102,16 @@ fn send(out: &Mutex<UnixStream>, body: Body) -> Result<()> {
         }
         match &mut frame.body {
             Body::Answer {
-                result: Answer::Reply(Reply::Open(Snapshot { page, .. }) | Reply::History(page)),
+                result: Answer::Reply(reply),
                 ..
-            } if page.items.len() > 1 => {
+            } => {
+                let (Reply::Open(Snapshot { page, .. }) | Reply::History(page)) = reply.as_mut()
+                else {
+                    return Err(error);
+                };
+                if page.items.len() <= 1 {
+                    return Err(error);
+                }
                 page.items.drain(..page.items.len() / 2);
                 page.older = true;
             }
@@ -207,18 +214,21 @@ pub fn serve(socket: UnixStream, make: impl FnOnce() -> Result<Client>) -> Resul
         let body = match endpoint.call(request) {
             Ok(reply) => Body::Answer {
                 id: call.id,
-                result: Answer::Reply(reply),
+                result: Answer::Reply(Box::new(reply)),
             },
             Err(e) => failed(call.id, e),
         };
         let opened = match &body {
             Body::Answer {
-                result: Answer::Reply(Reply::Open(s)),
+                result: Answer::Reply(reply),
                 ..
-            } => Some(SessionRef {
-                runtime,
-                session: s.session.id,
-            }),
+            } => match reply.as_ref() {
+                Reply::Open(s) => Some(SessionRef {
+                    runtime,
+                    session: s.session.id,
+                }),
+                _ => None,
+            },
             _ => None,
         };
         match send(&out, body) {
@@ -318,7 +328,7 @@ impl<W: Write + Send> Endpoint for Remote<W> {
             ));
         }
         match self.exchange(Method::Request(request))? {
-            Answer::Reply(reply) => Ok(reply),
+            Answer::Reply(reply) => Ok(*reply),
             _ => Err(unexpected()),
         }
     }

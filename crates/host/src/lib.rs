@@ -228,6 +228,9 @@ pub fn workspace(
         Some(id)
     };
     let snapshot = selected.map(|id| client.open(id)).transpose()?;
+    // A second view needs an independent native observer even when the
+    // embedded owner has no listening socket. It must never start an owner.
+    let native = owner.as_ref().map(|owner| owner.handle.clone());
     let (routes, drive) = char_client::routes::route(
         client,
         embedded,
@@ -236,7 +239,10 @@ pub fn workspace(
         snapshot
             .as_ref()
             .map(|s| (s.session.id, s.session.revision)),
-        move || attach(&home),
+        move || match &native {
+            Some(handle) => handle.attach(),
+            None => attach(&home),
+        },
     );
     Ok((
         routes,

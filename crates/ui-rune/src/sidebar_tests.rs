@@ -6,6 +6,7 @@ use std::sync::mpsc;
 
 fn session_data(preview: &str) -> Session {
     Session {
+        updated_ms: 0,
         id: 1,
         title: "New chat".into(),
         workspace: Some("/project".into()),
@@ -56,6 +57,7 @@ fn mount_sidebar(w: &mut Window, nodes: impl IntoIterator<Item = Widget>) {
         })
         .collect();
     assert!(w.sidebar.apply(Batch {
+        shortcuts: vec![],
         generation: 1,
         mount: true,
         accepted: mpsc::channel().0,
@@ -160,6 +162,7 @@ fn cleanup_failure_updates_the_notice_without_appending_a_transcript_item() {
     let id = w.chat.threads[0].id;
     w.chat.selected = Some(id);
     w.chat.items.push(char_api::Item {
+        info: Default::default(),
         id: 1,
         kind: Kind::User,
         text: "Existing chat".into(),

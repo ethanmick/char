@@ -10,7 +10,7 @@ workspace = true
 
 [dependencies]
 char-ember = { path = "../../plugins/shells/ember" }
-char-sidebar = { path = "../../crates/sidebar" }
+char-ui-runtime = { path = "../../crates/ui-runtime" }
 char-client.workspace = true
 char-api.workspace = true
 char-host.workspace = true

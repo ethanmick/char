@@ -1,11 +1,14 @@
 use super::*;
 use crate::shared::*;
 use char_api::Activity;
-use rune::{Color, Cursor, Cx, El, TextStyle, auto_grow, col, el, icon, row, text_input};
-use rune_kit_core::{Kit, glyphs as g};
+use rune::{Color, Cx, El, TextStyle, auto_grow, col, el, icon, row};
+
 impl Conversation for Window {
     fn chat(&mut self) -> &mut Chat {
         &mut self.chat
+    }
+    fn scoped_chat(&mut self, key: &str) -> Option<&mut Chat> {
+        self.pane_mut(key).map(|p| &mut p.chat)
     }
     fn copied(&mut self, id: i64) {
         self.copied = Some(id);
@@ -17,332 +20,149 @@ impl Conversation for Window {
         self.details = false;
     }
 }
-fn composer(w: &Window, t: &Theme, width: f32) -> El {
-    let Some(thread) = w.chat.current() else {
+pub(super) fn editor(w: &Window, t: &Theme, placeholder: &str, name: &str) -> El {
+    let input = crate::shell::editor(
+        &w.input,
+        t,
+        "input",
+        "Message",
+        placeholder,
+        TextStyle::new(15., 400.).lh(23.),
+    )
+    .label(name.to_owned())
+    .w_full()
+    .on_focus_change(|w: &mut Window, gained, _| {
+        if gained {
+            w.last_editor = None;
+        }
+    })
+    .on_edit(|w: &mut Window| &mut w.input)
+    .on_input_change(|w: &mut Window, _| {
+        w.chat.edit(w.input.text.to_string());
+        w.sync_sidebar();
+    })
+    .on_submit(Window::send);
+    auto_grow(input, 2, 6).on_press(|_: &mut Window, tx: &mut Tx| tx.focus("input", false))
+}
+
+// Explicit composers own an independent observer and native editor. Never
+// substitute the navigation selection when that observer has disappeared.
+pub(super) fn bound_editor(
+    w: &Window,
+    t: &Theme,
+    session: &str,
+    placeholder: &str,
+    name: &str,
+) -> El {
+    let key = format!("input-{session}");
+    let Some(pane) = w.pane(&key) else {
         return el();
     };
-    if !w.chat.online() {
-        let host = w.chat.host().unwrap();
-        let id = host.id;
-        if w.chat.stopped_owner(id) {
-            return row().center().child(
-                label(
-                    "Local work stopped. Reopen Char to check your sessions.",
-                    14.,
-                    480.,
-                    t.muted,
-                )
-                .wrap_anywhere(),
-            );
-        }
-        return row()
-            .center()
-            .gap(12.)
-            .child(
-                label(
-                    format!("{} offline · Last known state", host.name),
-                    13.,
-                    480.,
-                    t.muted,
-                )
-                .truncate(),
-            )
-            .child(
-                t.button("reconnect", "Retry connection")
-                    .px(8.)
-                    .child(label("Retry", 13., 540., t.ink))
-                    .on_press(move |w: &mut Window| w.chat.retry(id)),
-            );
+    let chat = &pane.chat;
+    if chat.loading() {
+        return label("Loading…", 13., 480., t.muted);
     }
-    if thread.session.workspace.is_none() {
-        return row().center().child(label(
-            format!("This chat has no folder. To continue, quit Char and run\nchar bind --session {} --workspace /path/to/project", thread.id.session),
-            14., 480., t.muted,
-        ).wrap_anywhere().selectable(true));
+    let mut content = col().w_full();
+    if chat.error().is_some()
+        || chat
+            .current()
+            .is_some_and(|c| c.session.activity == Activity::AwaitingApproval)
+    {
+        content = content.child(scoped_notice::<Window>(chat, w.details, t, &key));
     }
-    if let Some(progress) = w.chat.progress() {
-        return row()
-            .center()
-            .h(56.)
-            .gap(8.)
-            .fill(t.rail)
-            .radius(14.)
-            .child(
-                rune_kit_core::Spinner::new()
-                    .size(15.)
-                    .color(t.accent)
-                    .build(&Kit::neutral(t.dark)),
-            )
-            .child(label(progress, 14., 480., t.ink));
-    }
-    if thread.session.setup.archived {
-        let note = if thread.session.setup.bindings.iter().any(|b| b.retained) {
-            "Archived · Worktree kept on disk"
-        } else {
-            "Chat archived"
-        };
-        return row()
-            .center_y()
-            .gap(12.)
-            .padding(12.)
-            .fill(t.rail)
-            .radius(14.)
-            .child(icon(&ARCHIVE, 17.).color(t.muted))
-            .child(label(note, 14., 480., t.ink).grow(1.).min_w(0.))
-            .child(
-                t.button("restore", "Restore chat")
-                    .px(12.)
-                    .fill(t.ink)
-                    .child(label("Restore chat", 13., 540., t.paper))
-                    .on_press(|w: &mut Window| w.chat.restore()),
-            );
-    }
-    if !thread.available {
-        return row().center().child(label(
-            "This chat is read-only. Start a new chat to continue.",
-            14.,
+    if !editable(pane) {
+        return content.child(label(
+            if chat.online() {
+                "This chat is read-only."
+            } else {
+                "Offline · Last known state"
+            },
+            13.,
             480.,
             t.muted,
         ));
     }
-    let busy = thread.busy();
-    let can = w.chat.can_send();
-    let input = text_input(&w.input, TextStyle::new(15., 400.).lh(23.))
-        .key("input")
-        .autofocus()
-        .label("Message")
+    let focus = session.to_owned();
+    let edit = key.clone();
+    let change = key.clone();
+    let input = rune::text_input(&pane.input, TextStyle::new(15., 400.).lh(23.))
+        .key(key.clone())
+        .label(name.to_owned())
         .color(t.ink)
         .w_full()
-        .placeholder(
-            if thread.session.activity == Activity::AwaitingApproval {
-                "Review the request above…"
-            } else if busy {
-                "Steer this reply…"
-            } else {
-                "Ask anything…"
-            },
-            t.muted,
-        )
-        .on_edit(|s: &mut Window| &mut s.input)
-        .on_input_change(|s: &mut Window, _| {
-            s.chat.edit(s.input.text.to_string());
-            s.sync_sidebar()
+        .placeholder(placeholder.to_owned(), t.muted)
+        .on_focus_change(move |w: &mut Window, gained, _| {
+            if gained {
+                w.last_editor = Some(focus.clone());
+            }
         })
-        .on_submit(Window::send);
-    let mut controls = row()
-        .flex_wrap()
-        .center_y()
-        .gap(7.)
-        .w_full()
-        .child(
-            row()
-                .px(6.)
-                .center_y()
-                .gap(6.)
-                .child(icon(&TERMINAL, 16.).color(t.muted))
-                .child(
-                    label(&thread.harness, 13., 510., t.ink)
-                        .max_w(110.)
-                        .truncate(),
-                ),
-        )
-        .child(el().h(14.).w(1.).fill(t.line))
-        .child(folder(
+        .on_edit_opt(move |w: &mut Window| w.pane_mut(&edit).map(|p| &mut p.input))
+        .on_input_change(move |w: &mut Window, _| {
+            if let Some(p) = w.pane_mut(&change) {
+                p.chat.edit(p.input.text.to_string());
+                w.projected.set(None);
+            }
+        })
+        .on_submit(move |w: &mut Window, tx: &mut Tx| w.submit_bound(&key, tx));
+    content.child(auto_grow(input, 2, 6))
+}
+
+fn rail(width: f32) -> f32 {
+    if width < 815. {
+        238.
+    } else {
+        (width * 0.222).clamp(213., 264.)
+    }
+}
+fn shelf(w: &Window, t: &Theme, width: f32) -> El {
+    let bar = row().h_full().w(width + 1.);
+    let line = el().w(1.).h_full().fill(t.line);
+    let side = renderer::render(w, t, width);
+    if w.right_rail.get() {
+        bar.child(line).child(side)
+    } else {
+        bar.child(side).child(line)
+    }
+}
+pub(super) fn region(w: &Window, t: &Theme, name: &str, width: f32) -> El {
+    if name == "Sidebar" {
+        w.visible.borrow_mut().insert("sidebar".into());
+        if w.narrow.get() || w.hidden {
+            return el();
+        }
+        return shelf(w, t, rail(f32::from_bits(w.dimensions.get().0)));
+    }
+    attach(w, t, name, width, col())
+}
+pub(super) fn attach(w: &Window, t: &Theme, name: &str, width: f32, parent: El) -> El {
+    w.visible.borrow_mut().insert(name.to_owned());
+    if w.regions.get(name).is_some_and(|v| v.generation > 0) {
+        return renderer::mount(w, t, name, width, parent);
+    }
+    // Safe native bindings remain usable during startup and worker failure.
+    match name {
+        "Notices" => {
+            w.visible.borrow_mut().insert("protection".into());
+            parent.child(notice::<Window>(&w.chat, w.details, t))
+        }
+        "Composer" if editable(w) => parent.child(editor(w, t, "Ask anything…", "Message")),
+        "Conversation" => parent.child(crate::conversation::render(
             w,
             t,
-            if w.chat.worktree.is_some() || thread.session.setup.origin.is_some() {
-                width * 0.23
-            } else {
-                width * 0.47
-            },
-        ));
-    controls = workspace_controls(w, t, width, controls).child(spacer());
-
-    if busy {
-        controls = controls.child(
-            t.button("stop", "Stop reply")
-                .help("Stop reply  Esc")
-                .w(33.)
-                .h(33.)
-                .radius(17.)
-                .fill(t.soft)
-                .child(el().size(12., 12.).radius(3.).fill(t.ink))
-                .on_press(|w: &mut Window| w.chat.stop()),
-        );
+            width,
+            &serde_json::Value::Null,
+            (0, 0, 0),
+        )),
+        "Header" => parent.child(row().window_drag().h(52.)),
+        _ => parent,
     }
-    if can || !busy {
-        let title = if busy { "Steer" } else { "Send" };
-        let mut send = t
-            .button("send", title)
-            .help(format!("{title}  ↩"))
-            .w(34.)
-            .h(34.)
-            .radius(17.)
-            .fill(if can { t.ink } else { t.soft })
-            .child(icon(&SEND, 19.).color(if can { t.paper } else { t.muted }));
-        if can {
-            send = send.on_press(Window::send)
-        } else {
-            send = send.focusable(false).cursor(Cursor::Default)
-        }
-        controls = controls.child(send);
-    }
-    col()
-        .key("composer")
-        .radius(19.)
-        .w_full()
-        .fill(t.raised)
-        .border(
-            1.,
-            if t.dark {
-                Color::srgb(0x4b4a46)
-            } else {
-                Color::srgb(0xd9d7d1)
-            },
-        )
-        .shadow(4., 16., Color::srgb(0x171510).alpha(0.065))
-        .padding(12.)
-        .gap(10.)
-        .child(col().px(6.).pt(3.).child(
-            auto_grow(input, 2, 6).on_press(|_: &mut Window, tx: &mut Tx| tx.focus("input", false)),
-        ))
-        .child(controls)
 }
-
-fn workspace_controls(w: &Window, t: &Theme, width: f32, mut row: El) -> El {
-    let session = &w.chat.current().unwrap().session;
-    if session.setup.started {
-        if session.setup.origin.is_some()
-            && let Some(path) = &session.workspace
-        {
-            let path = path.display().to_string();
-            let name = if w.copied_path {
-                "Path copied"
-            } else {
-                "Worktree"
-            };
-            row = row.child(
-                t.button("worktree-path", "Copy worktree path")
-                    .px(6.)
-                    .help(format!("{path} · Copy path"))
-                    .child(icon(&BRANCH, 16.).color(t.muted))
-                    .child(label(name, 13., 480., t.ink))
-                    .on_press(move |w: &mut Window, tx: &mut Tx| {
-                        tx.copy(path.clone());
-                        w.copied_path = true;
-                    }),
-            );
-        }
-        return row;
-    }
-    let Some(picker) = &w.chat.worktree else {
-        return row;
-    };
-    let choice = session
-        .setup
-        .options
-        .get(&picker.plugin)
-        .map(String::as_str)
-        .unwrap_or(&picker.local);
-    let isolated = choice != picker.local;
-    let mode = if isolated { "Worktree" } else { "Local" };
-    let default_base = picker.default_base.as_ref().unwrap_or(&picker.current);
-    let options = [
-        (picker.local.as_str(), "Local · Use this folder"),
-        (default_base.as_str(), "Worktree · Start from a commit"),
-    ];
-    let selected_mode = if isolated {
-        default_base.clone()
-    } else {
-        picker.local.clone()
-    };
-    let menu = rune::PopupMenu::picker(options, &selected_mode);
-    row = row.child(
-        t.button("mode", format!("Workspace: {mode}"))
-            .px(6.)
-            .gap(6.)
-            .help("Work locally or start in a separate Git worktree")
-            .child(label(mode, 13., 480., t.ink))
-            .child(icon(&g::CHEVRON_DOWN, 14.).color(t.muted))
-            .on_press(move |_: &mut Window, tx: &mut Tx| {
-                let selected_mode = selected_mode.clone();
-                tx.popup_menu(menu.clone(), "mode", move |w: &mut Window, picked, tx| {
-                    tx.focus("input", false);
-                    if let Some(id) = picked
-                        && id != selected_mode
-                    {
-                        w.chat.configure(id.to_owned());
-                    }
-                })
-            }),
-    );
-    if isolated && !picker.branches.is_empty() {
-        let base = picker
-            .branches
-            .iter()
-            .find(|(id, _)| id == choice)
-            .map(|(_, name)| name.as_str())
-            .unwrap_or("Choose branch");
-        let menu = rune::PopupMenu::picker(
-            picker.branches.iter().map(|(id, label)| {
-                let name = if id == &picker.current {
-                    "HEAD · Current checkout when you send".to_owned()
-                } else {
-                    label.clone()
-                };
-                (id.clone(), name)
-            }),
-            choice,
-        );
-        let help = if choice == picker.current {
-            "HEAD · Uses the current commit when you send. Uncommitted changes stay here."
-                .to_owned()
-        } else {
-            format!("Start from {base} · Committed files only")
-        };
-        row = row.child(
-            t.button("base", format!("Base branch: {help}"))
-                .px(6.)
-                .gap(6.)
-                .max_w((width * 0.77 - 280.).clamp(96., 230.))
-                .help(help)
-                .child(icon(&BRANCH, 16.).color(t.muted))
-                .child(label(base, 13., 480., t.ink).shrink().truncate())
-                .child(icon(&g::CHEVRON_DOWN, 14.).color(t.muted))
-                .on_press(move |_: &mut Window, tx: &mut Tx| {
-                    tx.popup_menu(menu.clone(), "base", |w: &mut Window, picked, tx| {
-                        tx.focus("input", false);
-                        if let Some(id) = picked {
-                            w.chat.configure(id.to_owned());
-                        }
-                    })
-                }),
-        );
-    }
-    row
-}
-
-fn folder(w: &Window, t: &Theme, width: f32) -> El {
-    let path = &w.chat.folder;
-    let host = w.chat.host().unwrap();
-    let folder = host.workspace_name(path);
-    let name = if w.chat.multi() {
-        format!("{} · {}", host.name, folder)
-    } else {
-        folder
-    };
-    t.button(
-        "folder",
-        format!("{} · Start a chat in another folder", name),
-    )
-    .px(6.)
-    .gap(6.)
-    .max_w(width)
-    .help(format!("{} · New chat in folder  ⌘O", path.display()))
-    .child(icon(&g::FOLDER, 16.).color(t.muted))
-    .child(label(name, 13., 480., t.ink).shrink().truncate())
-    .child(icon(&g::CHEVRON_DOWN, 14.).color(t.muted))
-    .on_press(Window::folder)
+pub(super) fn editable(w: &Window) -> bool {
+    w.chat.online()
+        && w.chat.progress().is_none()
+        && w.chat.current().is_some_and(|c| {
+            c.available && !c.session.setup.archived && c.session.workspace.is_some()
+        })
 }
 
 pub fn render(w: &Window, cx: &mut Cx<Window>) -> El {
@@ -402,118 +222,97 @@ pub fn render(w: &Window, cx: &mut Cx<Window>) -> El {
     }
     let narrow = width < 815.;
     w.narrow.set(narrow);
-    let rail = if narrow {
-        238.
+    w.dimensions.set((width.to_bits(), height.to_bits()));
+    let rail = rail(width);
+    let side = match w.regions.get("Chat") {
+        Some(v) if v.generation > 0 => v.sidebar_on_right(),
+        _ => Some(false),
+    };
+    let right = side == Some(true);
+    w.right_rail.set(right);
+    let sidebar_visible = !narrow && !w.hidden && side.is_some();
+    let content = (width - if sidebar_visible { rail + 1. } else { 0. } - 64.).min(754.);
+    w.project(width, height, content, sidebar_visible);
+    w.visible.borrow_mut().clear();
+    let mut root = col().w_full().h_full().fill(t.paper);
+    if w.regions.get("Chat").is_some_and(|v| v.generation > 0) {
+        root = renderer::mount(w, t, "Chat", content, root);
     } else {
-        (width * 0.222).clamp(213., 264.)
-    };
-    let side = if !narrow && !w.hidden { rail + 1. } else { 0. };
-    let gutter = if width < 500. { 12. } else { 32. };
-    let col_w = (width - side - 2. * gutter).min(754.);
-    let mut root = row().w_full().h_full().fill(t.paper);
-    let shelf = || {
-        row()
-            .h_full()
-            .w(rail + 1.)
-            .child(sidebar::render(w, t, rail))
-            .child(el().w(1.).h_full().fill(t.line))
-    };
-    if side > 0. {
-        root = root.child(shelf());
-    }
-    let mut bar = row()
-        .window_drag()
-        .w_full()
-        .h(52.)
-        .center_y()
-        .gap(10.)
-        .px(20.);
-    if side == 0. {
-        bar = bar.child(el().w(94.));
-    }
-    if w.chat.dev_copy {
-        bar = bar.child(label("Dev copy", 13., 510., t.muted));
-    } else if w.profile == Profile::Separate {
-        bar = bar.child(label("Ember profile", 13., 510., t.muted));
-    }
-    if let Some(c) = w.chat.current()
-        && !w.chat.items.is_empty()
-    {
-        bar = bar.child(
-            label(c.title(), 13., 550., t.ink)
-                .min_w(0.)
+        let mut main = col()
+            .grow(1.)
+            .px(32.)
+            .pb(24.)
+            .child(row().h(52.).window_drag());
+        if !w.chat.items.is_empty() {
+            main = attach(w, t, "Conversation", content, main)
+        } else {
+            main = main.child(spacer());
+        }
+        main = attach(w, t, "Notices", content, main);
+        main = attach(w, t, "Composer", content, main);
+        root = root.child(
+            row()
                 .grow(1.)
-                .truncate(),
-        );
-    } else {
-        bar = bar.child(spacer());
-    }
-    if let Some(c) = w.chat.current()
-        && w.chat.online()
-        && !c.busy()
-        && !c.session.setup.archived
-        && !w.chat.items.is_empty()
-    {
-        bar = bar.child(
-            t.icon_button("archive", "Archive chat", &ARCHIVE)
-                .on_press(|w: &mut Window| w.chat.archive()),
+                .w_full()
+                .child(region(w, t, "Sidebar", content))
+                .child(main),
         );
     }
-    if side == 0. && (w.chat.multi() || w.chat.online()) {
-        bar = bar.child(
-            t.icon_button("new-compact", "New chat  ⌘N", &PEN)
-                .on_press(Window::new_chat),
+    let visible = w.visible.borrow();
+    let protected = w.chat.error().is_some()
+        || w.chat
+            .current()
+            .is_some_and(|c| c.session.activity == Activity::AwaitingApproval);
+    if protected && !visible.contains("protection") {
+        root = root.child(notice::<Window>(&w.chat, w.details, t));
+    }
+    if w.chat.online() && w.chat.current().is_some_and(|c| c.busy()) && !visible.contains("stop") {
+        root = root.child(
+            t.button("stop", "Stop reply")
+                .px(12.)
+                .fill(t.soft)
+                .child(label("Stop reply", 13., 540., t.ink))
+                .on_press(|w: &mut Window| w.chat.stop()),
         );
     }
-    let mut main = col().h_full().grow(1.).min_w(0.).child(bar);
-    let mut content = col().key("reading").w(col_w).h_full().pb(24.).gap(10.);
-    let welcome = w.chat.items.is_empty();
-    if welcome {
-        content = content.child(spacer());
-        if (height > 520. || w.chat.error().is_none()) && w.chat.progress().is_none() {
-            content = content.child(
-                col()
-                    .center()
-                    .gap(14.)
-                    .pb(17.)
-                    .child(icon(&EMBER, 48.))
-                    .child(label("What should we work on?", 27., 580., t.ink)),
+    for (key, pane) in &w.panes {
+        let Some(id) = key.strip_prefix("input-") else {
+            continue;
+        };
+        let stop = format!("stop-{id}");
+        if pane.chat.online()
+            && pane.chat.current().is_some_and(|c| c.busy())
+            && !visible.contains(&stop)
+        {
+            let target = id.to_owned();
+            let name = format!("Stop reply · {}", pane.chat.current().unwrap().title());
+            root = root.child(
+                t.button(stop, name.clone())
+                    .px(12.)
+                    .fill(t.soft)
+                    .child(label(name, 13., 540., t.ink).truncate())
+                    .on_press(move |w: &mut Window, tx: &mut Tx| {
+                        renderer::dispatch(w, tx, char_ui_runtime::Command::Stop, &target)
+                    }),
             );
         }
+    }
+    if let Some(profile) = if w.chat.dev_copy {
+        Some("Dev copy")
+    } else if w.profile == Profile::Separate {
+        Some("Ember profile")
     } else {
-        // Sidebar commits and input edits must not rebuild Markdown or lose selection.
-        let version = (
-            w.timeline_version,
-            w.chat.selected,
-            w.copied,
-            col_w.to_bits(),
-            t.dark,
-            w.chat.older,
-            w.chat.online(),
-            w.chat.error().is_some(),
-            w.chat.current().map(|c| c.session.activity as u8),
-        );
-        content = content.child(rune::memo("timeline", version, || {
-            transcript::<Window>(&w.chat, w.copied, t, col_w)
-        }));
+        None
+    } {
+        root = root.child(label(profile, 12., 520., t.muted).absolute(
+            if !sidebar_visible || right {
+                120.
+            } else {
+                rail + 20.
+            },
+            2.,
+        ));
     }
-    if w.chat.current().is_none() {
-        content = content.child(
-            t.button("pick-workspace", "Choose a workspace")
-                .px(14.)
-                .fill(t.soft)
-                .child(label("Choose a workspace", 14., 520., t.ink))
-                .on_press(Window::new_chat),
-        );
-    }
-    content = content
-        .child(notice::<Window>(&w.chat, w.details, t))
-        .child(composer(w, t, col_w));
-    if welcome {
-        content = content.child(el().grow(1.35));
-    }
-    main = main.child(row().grow(1.).min_h(0.).justify_center().child(content));
-    root = root.child(main);
     if narrow && w.drawer {
         root = root
             .child(
@@ -522,18 +321,23 @@ pub fn render(w: &Window, cx: &mut Cx<Window>) -> El {
                     .fill(Color::srgb(0x101010).alpha(0.19))
                     .on_press(Window::toggle),
             )
-            .child(shelf().absolute(0., 0.));
+            .child(shelf(w, t, rail).absolute(if right { width - rail - 1. } else { 0. }, 0.));
     }
-    root.child(
-        t.icon_button("toggle", "Toggle sidebar  ⌘B", &SIDE)
-            .absolute(
-                if side > 0. || narrow && w.drawer {
-                    rail - 43.
-                } else {
-                    80.
-                },
-                10.,
-            )
-            .on_press(Window::toggle),
-    )
+    if visible.contains("sidebar") || w.drawer || w.regions.is_empty() {
+        root = root.child(
+            t.icon_button("toggle", "Toggle sidebar  ⌘B", &SIDE)
+                .absolute(
+                    if right && (sidebar_visible || w.drawer) {
+                        width - 43.
+                    } else if sidebar_visible || w.drawer {
+                        rail - 43.
+                    } else {
+                        80.
+                    },
+                    10.,
+                )
+                .on_press(Window::toggle),
+        );
+    }
+    root
 }

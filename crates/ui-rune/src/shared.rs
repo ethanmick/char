@@ -4,6 +4,13 @@ use rune::{Color, Cursor, El, Icon, ScrollSpec, TextStyle, Tx, col, el, icon, ro
 use rune_kit_core::{Kit, Markdown, MarkdownStyle, glyphs as g};
 pub trait Conversation: 'static {
     fn chat(&mut self) -> &mut Chat;
+    fn scoped_chat(&mut self, key: &str) -> Option<&mut Chat> {
+        if key.is_empty() {
+            Some(self.chat())
+        } else {
+            None
+        }
+    }
     fn copied(&mut self, id: i64);
     fn toggle_details(&mut self);
     fn hide_details(&mut self);
@@ -243,7 +250,14 @@ pub fn transcript<W: Conversation>(chat: &Chat, copied: Option<i64>, t: &Theme, 
 }
 
 pub fn global_notice<W: Conversation>(chat: &Chat, details: bool, t: &Theme) -> El {
-    errors::<W>(chat.global.as_ref(), details, false, chat.connected(), t)
+    errors::<W>(
+        chat.global.as_ref(),
+        details,
+        false,
+        chat.connected(),
+        t,
+        "",
+    )
 }
 fn errors<W: Conversation>(
     error: Option<&char_api::Failure>,
@@ -251,19 +265,27 @@ fn errors<W: Conversation>(
     reload: bool,
     dismiss: bool,
     t: &Theme,
+    key: &str,
 ) -> El {
+    let target = key.to_owned();
     let action = if reload {
         Some(
             t.button("reload", "Reload host draft")
                 .px(8.)
                 .child(label("Reload draft", 13., 550., t.ink))
-                .on_press(|w: &mut W| w.chat().reload()),
+                .on_press(move |w: &mut W| {
+                    if let Some(c) = w.scoped_chat(&target) {
+                        c.reload()
+                    }
+                }),
         )
     } else if dismiss {
         Some(
             t.icon_button("dismiss", "Dismiss", &g::CLOSE)
-                .on_press(|w: &mut W| {
-                    w.chat().dismiss();
+                .on_press(move |w: &mut W| {
+                    if let Some(c) = w.scoped_chat(&target) {
+                        c.dismiss();
+                    }
                     w.hide_details();
                 }),
         )
@@ -331,12 +353,17 @@ pub fn failure_notice<W: 'static>(
     n
 }
 pub fn notice<W: Conversation>(chat: &Chat, details: bool, t: &Theme) -> El {
+    scoped_notice::<W>(chat, details, t, "")
+}
+
+pub fn scoped_notice<W: Conversation>(chat: &Chat, details: bool, t: &Theme, key: &str) -> El {
     let mut n = errors::<W>(
         chat.error(),
         details,
         chat.global.is_none() && chat.conflict() && chat.online(),
         chat.global.is_some() || chat.connected() && chat.host().is_none_or(|h| h.online),
         t,
+        key,
     );
     let panel = || col().radius(13.).padding(12.).gap(6.).fill(t.rail);
     if chat.online()
@@ -346,12 +373,22 @@ pub fn notice<W: Conversation>(chat: &Chat, details: bool, t: &Theme) -> El {
     {
         let mut actions = row().gap(8.).justify_end();
         for (yes, title) in [(false, "Decline"), (true, "Allow once")] {
+            let target = key.to_owned();
+            let expected = (c.id, c.session.guard.approval);
             actions = actions.child(
                 t.button(if yes { "allow" } else { "deny" }, title)
                     .px(12.)
                     .fill(if yes { t.ink } else { t.raised })
                     .child(label(title, 13., 540., if yes { t.paper } else { t.ink }))
-                    .on_press(move |w: &mut W| w.chat().decide(yes)),
+                    .on_press(move |w: &mut W| {
+                        if let Some(chat) = w.scoped_chat(&target)
+                            && chat
+                                .current()
+                                .is_some_and(|c| (c.id, c.session.guard.approval) == expected)
+                        {
+                            chat.decide(yes);
+                        }
+                    }),
             );
         }
         n = n.child(

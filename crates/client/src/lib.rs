@@ -192,21 +192,39 @@ pub mod directory;
 
 /// Local streaming IDs are negative. Older-page cursors always use persisted rows.
 pub fn append(items: &mut Vec<Item>, change: &Change) {
+    append_timed(items, change, None, 0)
+}
+
+pub fn append_timed(items: &mut Vec<Item>, change: &Change, turn: Option<i64>, time: i64) {
+    let summary;
+    let mut info = ItemInfo {
+        turn,
+        created_ms: time,
+        updated_ms: time,
+        tool: None,
+    };
     let (kind, text) = match change {
         Change::Delta(delta) => {
             if let Some(item) = items.last_mut()
                 && item.kind == Kind::Assistant
             {
                 item.text.push_str(delta);
+                item.info.updated_ms = item.info.updated_ms.max(time);
                 return;
             }
             (Kind::Assistant, delta)
+        }
+        Change::Tool(tool) => {
+            info.tool = Some(tool.clone());
+            summary = tool.summary();
+            (Kind::Tool, &summary)
         }
         Change::Added(kind, text) => (*kind, text),
         Change::Failed(e) => (Kind::Status, &e.message),
         _ => return,
     };
     items.push(Item {
+        info,
         id: -(items.len() as i64) - 1,
         kind,
         text: text.clone(),

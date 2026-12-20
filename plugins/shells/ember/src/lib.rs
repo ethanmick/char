@@ -3,70 +3,79 @@ use char_api::{
     Failure, Result,
     client::{SessionRef, Uuid},
 };
-use char_client::Client;
 
-use char_ui_rune::{Window, shared::*};
+use char_ui_rune::{Profile, shared::*, shell::*};
 use rune::{
     AnyWindowSpec, App, AppHandle, AppSpec, Cx, El, Key, KeyEvent, ScrollSpec, TextEdit, TextStyle,
     Tray, TrayEvent, TrayIcon, TrayItem, TraySpec, Tx, WindowOptions, WindowSpec, auto_grow, col,
-    icon, row, text_input,
+    icon, row,
 };
 use rune_kit_core::glyphs as g;
-use std::{
-    cell::Cell,
-    collections::VecDeque,
-    path::PathBuf,
-    sync::{Arc, OnceLock},
+use std::{cell::Cell, collections::VecDeque};
+
+pub const SHELL: Registration = Registration {
+    id: "local.ember#shell",
+    alias: "ember",
+    background: true,
+    connection_failure,
+    launch: run,
 };
 
-pub struct Project {
-    pub profile_label: Option<&'static str>,
-    pub folder: PathBuf,
-    pub connect: Box<dyn Fn() -> Result<Client> + Send + Sync>,
+fn connection_failure(profile: Profile, error: Failure) -> Failure {
+    if error.site != "runtime.busy" {
+        return error;
+    }
+    let condition = format!("Open Ember: {} · {}", error.site, error.condition);
+    match profile {
+        Profile::Standard => Failure::new(
+            "ember.profile.busy",
+            "Ember can’t access your chats. Use a separate profile with its own chats, or quit Char when its work finishes and retry.",
+            condition,
+        ),
+        Profile::Separate => Failure::new(
+            "ember.separate.busy",
+            "The Ember profile is already in use. Open it from the menu bar or quit that instance and retry.",
+            condition,
+        ),
+    }
 }
 
-impl Project {
-    // A separate observer lets Chat keep its current timeline, draft and stream.
-    fn dispatch(&self, text: String) -> Result<SessionRef> {
-        let client = (self.connect)()?;
-        let workspace = client.register(&self.folder)?;
-        client
-            .start_worktree(workspace.id, text, Uuid::new_v4())
-            .map_err(|mut e| {
-                match e.site.as_str() {
-                    "worktree.base.commit" => {
-                        e.message = "Make a first commit in this project, then try again.".into()
-                    }
-                    "worktree.repository" => {
-                        e.message = "Choose a Git project with a commit and reopen Char.".into()
-                    }
-                    site if site.starts_with("worktree.") => {
-                        e.message =
-                            "Couldn’t create the worktree. Check the worktree folder and try again."
-                                .into()
-                    }
-                    "client.offline" => {
-                        e.message =
-                            "Couldn’t confirm the start. Check the workspace before retrying."
-                                .into()
-                    }
-                    _ => {}
-                }
-                e.condition = format!("Start worktree chat: {} · {}", e.site, e.condition);
-                e.site = "ember.submit".into();
-                e
-            })
-    }
+fn dispatch(project: &Project, text: String) -> Result<SessionRef> {
+    (project.dispatch)(Command::StartWorktree {
+        text,
+        operation: Uuid::new_v4(),
+    })
+    .map_err(|mut e| {
+        match e.site.as_str() {
+            "worktree.base.commit" => {
+                e.message = "Make a first commit in this project, then try again.".into()
+            }
+            "worktree.repository" => {
+                e.message = "Choose a Git project with a commit and reopen Char.".into()
+            }
+            site if site.starts_with("worktree.") => {
+                e.message =
+                    "Couldn’t create the worktree. Check the worktree folder and try again.".into()
+            }
+            "client.offline" => {
+                e.message =
+                    "Couldn’t confirm the start. Check the workspace before retrying.".into()
+            }
+            _ => {}
+        }
+        e.condition = format!("Start worktree chat: {} · {}", e.site, e.condition);
+        e.site = "ember.submit".into();
+        e
+    })
 }
 
 const SHORTCUT: &str = "ctrl+shift+space";
 const SIZE: (f32, f32) = (520., 118.);
-type Target = Arc<OnceLock<Project>>;
 
 struct Panel {
     width: Cell<f32>,
     target: Target,
-    workspace: AppHandle<Window>,
+    workspace: WorkspaceHandle,
     panel: AppHandle<Panel>,
     input: TextEdit,
     // The front request is in flight. Only a successful acknowledgement retires
@@ -100,7 +109,9 @@ impl Panel {
     }
     fn resize(&self, tx: &mut Tx) {
         let extra = if self.details {
-            132.
+            // Allow the wrapped report and Copy control to remain together
+            // at the minimum width. Longer diagnostics still scroll.
+            190.
         } else if self.error.is_some() {
             74.
         } else {
@@ -132,10 +143,12 @@ impl Panel {
         let target = self.target.clone();
         let panel = self.panel.clone();
         std::thread::spawn(move || {
-            let result = target
-                .get()
-                .expect("editor is mounted only after connection")
-                .dispatch(text);
+            let result = dispatch(
+                target
+                    .get()
+                    .expect("editor is mounted only after connection"),
+                text,
+            );
             panel.update(move |s, tx| {
                 let sent = s.pending.pop_front().unwrap();
                 match result {
@@ -204,27 +217,22 @@ fn render(s: &Panel, cx: &mut Cx<Panel>) -> El {
         name
     };
     let ready = !s.input.text.trim().is_empty();
-    let input = text_input(&s.input, TextStyle::new(17., 450.).lh(23.))
-        .key("request")
-        .label("New request")
-        .autofocus()
-        .color(t.ink)
-        .placeholder("What should we work on?", t.muted)
-        .on_edit(|s: &mut Panel| &mut s.input)
-        .on_input_change(|s: &mut Panel, _| s.started = false)
-        .on_submit(Panel::send);
-    let mut send = t
-        .button("dispatch", "Start in a new worktree")
-        .size(36., 36.)
-        .radius(18.)
-        .fill(if ready { t.ink } else { t.soft })
-        .child(icon(&SEND, 20.).color(if ready { t.paper } else { t.muted }));
+    let input = editor(
+        &s.input,
+        t,
+        "request",
+        "New request",
+        "What should we work on?",
+        TextStyle::new(17., 450.).lh(23.),
+    )
+    .on_edit(|s: &mut Panel| &mut s.input)
+    .on_input_change(|s: &mut Panel, _| s.started = false)
+    .on_submit(Panel::send);
+    let mut send = send_button(t, "dispatch", "Start in a new worktree", ready, 36., 20.);
     if ready {
         send = send
             .help("Start in a new worktree  ↩")
-            .on_press(Panel::send)
-    } else {
-        send = send.focusable(false).cursor(rune::Cursor::Default)
+            .on_press(Panel::send);
     }
     let status = if !s.pending.is_empty() {
         "Creating worktree…"
@@ -317,7 +325,7 @@ fn summon(panel: &AppHandle<Panel>) {
     panel.update(|_, tx| tx.focus("request", false));
 }
 
-fn tray(panel: AppHandle<Panel>, workspace: AppHandle<Window>) -> Result<Tray> {
+fn tray(panel: AppHandle<Panel>, workspace: WorkspaceHandle) -> Result<Tray> {
     let svg = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">{}</svg>"#,
         EMBER.body
@@ -359,7 +367,7 @@ fn tray(panel: AppHandle<Panel>, workspace: AppHandle<Window>) -> Result<Tray> {
     .map_err(|e| fail(format!("Register Char menu bar item: {e}")))
 }
 
-pub fn run(workspace: App<Window>, target: Target) {
+fn run(workspace: Workspace, target: Target) {
     let headless = std::env::args().any(|a| {
         matches!(
             a.as_str(),
@@ -396,7 +404,7 @@ pub fn run(workspace: App<Window>, target: Target) {
             match tray(panel.clone(), window.clone()) {
                 Ok(tray) => Some(tray),
                 Err(e) => {
-                    window.update(move |w, _| w.warn(e));
+                    window.warn(e);
                     None
                 }
             }
@@ -404,20 +412,18 @@ pub fn run(workspace: App<Window>, target: Target) {
         if target.get().is_none() && (tray.is_some() || headless) {
             let panel = panel.clone();
             let owner = window.clone();
-            window.update(move |w, _| {
-                w.on_recovery(move || {
-                    owner.hide();
-                    summon(&panel);
-                })
+            window.on_recovery(move || {
+                owner.hide();
+                summon(&panel);
             });
         }
-        let workspace = if !headless && tray.is_none() {
+        let mode = if !headless && tray.is_none() {
             window.set_dock_icon(true);
-            workspace
+            WindowMode::Visible
         } else if target.get().is_none() {
-            workspace.keep_running()
+            WindowMode::KeepRunning
         } else {
-            workspace.windowless()
+            WindowMode::Hidden
         };
         let app = app.with_state(Panel {
             width: Cell::new(SIZE.0),
@@ -433,7 +439,7 @@ pub fn run(workspace: App<Window>, target: Target) {
             _tray: tray,
         });
         let windows: Vec<AnyWindowSpec> = vec![
-            WindowSpec::from_app("workspace", workspace).into(),
+            workspace.window(mode),
             WindowSpec::from_app("ember", app)
                 .options(WindowOptions::launcher_panel().always_on_top(true))
                 .into(),

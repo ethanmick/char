@@ -2,7 +2,9 @@
 //! short-lived App Server and checks the signed-in account before starting work.
 mod transport;
 
-use char_api::{Capabilities, Failure, Input, Result, Session};
+use char_api::{
+    Capabilities, Failure, Input, Result, Session, ToolAction, ToolActivity, ToolPhase,
+};
 use char_core::{Archive, Harness, Output, Run};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -358,17 +360,17 @@ impl CodexRun {
         let output = match method {
             "item/agentMessage/delta" => {
                 let id = field(p, "itemId")?;
-                let mut text = String::new();
-                if self.message.as_ref().is_some_and(|prev| prev != id) {
-                    text.push_str("\n\n")
-                }
+                let first = self.message.as_deref() != Some(id);
                 self.message = Some(id.into());
-                text.push_str(
-                    p["delta"]
-                        .as_str()
-                        .ok_or_else(|| invalid("message delta"))?,
-                );
-                Output::Text(text)
+                let text = p["delta"]
+                    .as_str()
+                    .ok_or_else(|| invalid("message delta"))?
+                    .to_owned();
+                if first {
+                    Output::Message(text)
+                } else {
+                    Output::Text(text)
+                }
             }
             "item/completed" if item["type"] == "agentMessage" => {
                 let id = field(item, "id")?;
@@ -376,14 +378,14 @@ impl CodexRun {
                     return Ok(None);
                 }
                 self.message = Some(id.into());
-                Output::Text(field(item, "text")?.to_owned())
+                Output::Message(field(item, "text")?.to_owned())
             }
             "item/started" | "item/completed" => {
-                let Some(summary) = tool(item, method == "item/completed") else {
+                let Some(activity) = tool(item, method == "item/completed") else {
                     return Ok(None);
                 };
                 self.message = None;
-                Output::Tool(summary)
+                Output::Activity(Box::new(activity))
             }
             "turn/completed" if p["turn"]["id"] == turn => {
                 self.stage = Stage::Ended;
@@ -517,29 +519,90 @@ impl Drop for CodexRun {
     }
 }
 
-fn tool(item: &Value, done: bool) -> Option<String> {
+// Never collapse two calls by command text. Missing IDs stay unpaired in history.
+fn tool(item: &Value, done: bool) -> Option<ToolActivity> {
+    fn bounded(value: &str, count: usize) -> String {
+        let mut chars = value.chars();
+        let mut text: String = chars.by_ref().take(count).collect();
+        if chars.next().is_some() {
+            text.push('…');
+        }
+        text
+    }
+    let field = |key: &str| item[key].as_str().map(|s| bounded(s, 1024));
     let action = match item["type"].as_str()? {
-        "commandExecution" => item["command"].as_str()?.to_owned(),
-        "fileChange" => format!(
-            "Edit {}",
-            item["changes"]
+        "commandExecution" => ToolAction::Command {
+            command: field("command")?,
+            // Mixed commands are never classified as read-only.
+            read: item["commandActions"].as_array().is_some_and(|actions| {
+                !actions.is_empty() && actions.iter().all(|a| a["type"] == "read")
+            }),
+        },
+        "fileChange" => ToolAction::Edit {
+            paths: item["changes"]
                 .as_array()?
                 .iter()
                 .filter_map(|v| v["path"].as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        "mcpToolCall" => format!("{} / {}", item["server"].as_str()?, item["tool"].as_str()?),
-        "webSearch" => format!("Search {}", item["query"].as_str()?),
+                .take(32)
+                .map(|s| bounded(s, 512))
+                .collect(),
+        },
+        "mcpToolCall" => ToolAction::Mcp {
+            server: field("server")?,
+            tool: field("tool")?,
+        },
+        "webSearch" => ToolAction::Search {
+            query: field("query")?,
+        },
         _ => return None,
     };
-    let status = if done {
-        item["status"].as_str().unwrap_or("completed")
+    let exit_code = item["exitCode"].as_i64();
+    let phase = if !done {
+        ToolPhase::Running
     } else {
-        "running"
+        match item["status"].as_str() {
+            Some("declined" | "cancelled" | "canceled" | "interrupted") => ToolPhase::Interrupted,
+            Some("failed" | "error") => ToolPhase::Failed,
+            _ if exit_code.is_some_and(|code| code != 0) => ToolPhase::Failed,
+            _ => ToolPhase::Completed,
+        }
     };
-    Some(format!(
-        "{status} · {}",
-        action.chars().take(500).collect::<String>()
-    ))
+    Some(ToolActivity {
+        call_id: field("id").unwrap_or_default(),
+        action,
+        phase,
+        exit_code,
+        duration_ms: item["durationMs"].as_u64(),
+        output: item["aggregatedOutput"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(|s| bounded(s, 4096)),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn retains_tool_identity_phase_and_bounded_details() {
+        let mut value = json!({"type":"commandExecution", "id":"one", "command":"cat x",
+            "commandActions":[{"type":"read"}], "exitCode":1,"durationMs":37,
+            "aggregatedOutput":"x".repeat(100_000)});
+        let start = tool(&value, false).unwrap();
+        let finish = tool(&value, true).unwrap();
+        assert_eq!(start.call_id, finish.call_id);
+        assert_eq!(start.phase, ToolPhase::Running);
+        assert_eq!(finish.phase, ToolPhase::Failed);
+        assert_eq!(finish.duration_ms, Some(37));
+        assert_eq!(finish.output.unwrap().chars().count(), 4097);
+        assert!(matches!(
+            finish.action,
+            ToolAction::Command { read: true, .. }
+        ));
+        value["commandActions"] = json!([{"type":"read"},{"type":"unknown"}]);
+        assert!(matches!(
+            tool(&value, true).unwrap().action,
+            ToolAction::Command { read: false, .. }
+        ));
+    }
 }

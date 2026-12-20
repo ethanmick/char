@@ -13,7 +13,7 @@ const bundled = readFileSync(new URL("../../plugins/workspaces/chat/src/Sidebar.
 
 async function benchmark(layout, source, rows, host) {
   const start = performance.now();
-  const child = spawn(exe, ["--sidebar-worker"], { stdio: ["pipe", "pipe", "inherit"] });
+  const child = spawn(exe, ["--view-worker"], { stdio: ["pipe", "pipe", "inherit"] });
   const replies = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
 
   async function exchange(data) {

@@ -40,7 +40,7 @@ fn run() -> Result<()> {
     runtime.set_max_stack_size(2 * 1024 * 1024);
     let context = Context::full(&runtime).map_err(|_| "create JavaScript context")?;
     let mut input = io::stdin().lock().lines();
-    let source: String = serde_json::from_str(
+    let source: Value = serde_json::from_str(
         &input
             .next()
             .ok_or("missing source")?
@@ -51,10 +51,10 @@ fn run() -> Result<()> {
         ctx.eval::<(), _>(SDK)
             .map_err(|_| "load bundled renderer")?;
         ctx.globals()
-            .set("source", source)
+            .set("source", source.to_string())
             .map_err(|_| "set source")?;
         let step: Function = ctx
-            .eval("((step) => data => JSON.stringify(step(JSON.parse(data))))(Char.mount(source))")
+            .eval("((step) => data => JSON.stringify(step(JSON.parse(data))))(((s)=>typeof s==='string'?Char.mount(s):Char.mount(s.source,s.root))(JSON.parse(source)))")
             .map_err(|_| classify(&ctx, "module"))?;
         println!("ready");
         for line in input {
@@ -86,15 +86,15 @@ impl Drop for Worker {
 }
 
 impl Worker {
-    pub fn new(source: &str) -> Result<Self> {
+    pub fn new(source: &str, root: &str) -> Result<Self> {
         let mut child = Command::new(std::env::current_exe().map_err(|_| "locate executable")?)
-            .arg("--sidebar-worker")
+            .arg("--view-worker")
             .env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|_| "launch sidebar worker")?;
+            .map_err(|_| "launch view worker")?;
         let input = child.stdin.take().unwrap();
         let mut output = BufReader::new(child.stdout.take().unwrap());
         let (tx, replies) = mpsc::sync_channel(1);
@@ -114,7 +114,8 @@ impl Worker {
             input,
             replies,
         };
-        writeln!(worker.input, "{}", json!(source)).map_err(|_| "send source")?;
+        writeln!(worker.input, "{}", json!({"source":source,"root":root}))
+            .map_err(|_| "send source")?;
         // Never write a large snapshot into a pipe while an override is still
         // compiling. A non-terminating module must also hit the response deadline.
         if worker.reply()?.trim() != "ready" {
@@ -124,7 +125,7 @@ impl Worker {
     }
 
     pub fn step(&mut self, delta: &Value) -> Result<Vec<super::Op>> {
-        writeln!(self.input, "{delta}").map_err(|_| "send sidebar update")?;
+        writeln!(self.input, "{delta}").map_err(|_| "send view update")?;
         let line = self.reply()?;
         serde_json::from_str(&line).map_err(|_| "decode patch: invalid component or properties")
     }
@@ -134,27 +135,27 @@ impl Worker {
             .replies
             .recv_timeout(Duration::from_secs(2))
             .map_err(|e| match e {
-                mpsc::RecvTimeoutError::Timeout => "sidebar worker exceeded the 2 second deadline",
-                _ => "sidebar worker closed or exceeded the 8 MiB reply limit",
+                mpsc::RecvTimeoutError::Timeout => "view worker exceeded the 2 second deadline",
+                _ => "view worker closed or exceeded the 8 MiB reply limit",
             })?;
         if line.starts_with('{') {
             let report: Value = serde_json::from_str(&line).map_err(|_| "decode worker failure")?;
             return Err(match report["error"].as_str() {
-                Some("syntax") => "Transform Sidebar.tsx: invalid TSX syntax.",
-                Some("import") => "Resolve imports: only react and @char/ui are available.",
-                Some("export") => "Load Sidebar.tsx: expected a default exported function.",
+                Some("syntax") => "Transform view module: invalid TSX syntax.",
+                Some("import") => "Resolve imports: unknown or inaccessible module.",
+                Some("export") => "Load view module: expected a default exported function.",
                 Some("callback") => "Invoke Button.onClick: handler threw or returned a promise.",
                 Some("placement") => "Validate layout: mount at most one SearchInput.",
-                Some("root") => "Validate root: expected exactly one Sidebar.",
+                Some("root") => "Validate root: expected one matching root.",
                 Some("component") => "Validate layout: unknown native component.",
                 Some("text") => "Validate content: wrap strings in Text.",
                 Some("child") => "Validate layout: a leaf control received children.",
                 Some("handler") => {
                     "Validate Pressable: supply either a command or an onClick function."
                 }
-                Some("module") => "Initialize Sidebar.tsx: exception during module evaluation.",
-                Some("render") => "Render Sidebar.tsx: component threw during a React update.",
-                _ => "Initialize sidebar worker: failed to start the embedded renderer.",
+                Some("module") => "Initialize view module: exception during module evaluation.",
+                Some("render") => "Render view module: component threw during a React update.",
+                _ => "Initialize view worker: failed to start the embedded renderer.",
             });
         }
         Ok(line)

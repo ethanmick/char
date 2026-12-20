@@ -1,4 +1,5 @@
-//! Non-blocking routing for workspace plugins. One independent connection per profile.
+//! Non-blocking routing for workspace plugins. One independent connection per
+//! runtime per view. Cloning a connection factory never shares a subscription.
 use crate::{
     Client,
     directory::{Connector, Directory, Host},
@@ -12,18 +13,22 @@ use std::{
     time::Duration,
 };
 
+type Connect = Arc<dyn Fn() -> Result<Client> + Send + Sync>;
+
 #[derive(Default)]
 pub struct Routes {
     pub local: RuntimeId,
     pub embedded: bool,
     pub names: Vec<(RuntimeId, String)>,
     senders: HashMap<RuntimeId, mpsc::SyncSender<Action>>,
+    connectors: HashMap<RuntimeId, Connect>,
 }
 pub enum Action {
     WatchViews(RuntimeId, String, u16, Vec<String>),
     Select(SessionRef),
     New(WorkspaceRef),
     Folder(RuntimeId, PathBuf),
+    ResolveProject(RuntimeId, PathBuf),
     Browse(RuntimeId, Uuid, Option<PathBuf>),
     Earlier(SessionRef, i64),
     Run(SessionRef, Guard, Command),
@@ -52,21 +57,52 @@ type Events = mpsc::SyncSender<Event>;
 impl Routes {
     /// Add one independently reconnecting host, with no embedded runtime.
     pub fn add(&mut self, host: Host, connector: Arc<dyn Connector>) -> Driver {
+        self.add_connection(
+            host.runtime,
+            host.name.clone(),
+            Arc::new(move || connector.connect(&host)),
+        )
+    }
+
+    fn add_connection(&mut self, runtime: RuntimeId, name: String, connect: Connect) -> Driver {
         let (tx, commands) = mpsc::sync_channel(64);
-        self.senders.insert(host.runtime, tx);
-        self.names.push((host.runtime, host.name.clone()));
+        self.senders.insert(runtime, tx);
+        self.names.push((runtime, name));
+        self.connectors.insert(runtime, connect.clone());
         Box::new(move |publish| {
             let (events, out) = mpsc::sync_channel(128);
-            thread::spawn(move || {
-                reconnect(host.runtime, || connector.connect(&host), commands, events)
-            });
+            thread::spawn(move || reconnect(runtime, || connect(), commands, events));
             for event in out {
                 publish(event);
             }
         })
     }
+
+    /// Create a private observer with its own command and event queues. Its
+    /// driver performs the actual attach asynchronously. A remote observer has
+    /// no implicit local route, even when its parent also has a local runtime.
+    pub fn observe(&self, runtime: RuntimeId) -> Result<(Self, Driver)> {
+        let connect = self
+            .connectors
+            .get(&runtime)
+            .ok_or_else(crate::unexpected)?;
+        let (_, name) = self
+            .names
+            .iter()
+            .find(|(id, _)| *id == runtime)
+            .ok_or_else(crate::unexpected)?;
+        let mut routes = Self::default();
+        if runtime == self.local {
+            routes.local = runtime;
+            routes.embedded = self.embedded;
+        }
+        let driver = routes.add_connection(runtime, name.clone(), connect.clone());
+        Ok((routes, driver))
+    }
+
     pub fn remove(&mut self, id: RuntimeId) {
         self.senders.remove(&id);
+        self.connectors.remove(&id);
         self.names.retain(|(runtime, _)| *runtime != id);
     }
 
@@ -74,7 +110,9 @@ impl Routes {
         let target = match &action {
             Action::Select(s) | Action::Earlier(s, _) | Action::Run(s, ..) => s.runtime,
             Action::New(w) => w.runtime,
-            Action::Folder(runtime, _) | Action::Browse(runtime, ..) => *runtime,
+            Action::Folder(runtime, _)
+            | Action::ResolveProject(runtime, _)
+            | Action::Browse(runtime, ..) => *runtime,
             Action::WatchViews(runtime, ..) => *runtime,
             Action::Retry => id,
         };
@@ -101,13 +139,15 @@ pub fn route(
     dir: Directory,
     connector: Arc<dyn Connector>,
     initial: Option<(SessionId, i64)>,
-    reconnect_local: impl Fn() -> Result<Client> + Send + 'static,
+    reconnect_local: impl Fn() -> Result<Client> + Send + Sync + 'static,
 ) -> (Routes, Driver) {
+    let reconnect_local: Connect = Arc::new(reconnect_local);
     let mut routes = Routes {
         local: local.runtime,
         embedded,
         names: vec![(local.runtime, "This Mac".into())],
         senders: HashMap::new(),
+        connectors: HashMap::from([(local.runtime, reconnect_local.clone())]),
     };
     let (tx, rx) = mpsc::sync_channel(64);
     routes.senders.insert(local.runtime, tx);
@@ -120,14 +160,16 @@ pub fn route(
         routes.names.push((host.runtime, host.name.clone()));
         let (tx, rx) = mpsc::sync_channel(64);
         routes.senders.insert(host.runtime, tx);
-        remote.push((host, rx));
+        let runtime = host.runtime;
+        let connector = connector.clone();
+        let connect: Connect = Arc::new(move || connector.connect(&host));
+        routes.connectors.insert(runtime, connect.clone());
+        remote.push((runtime, connect, rx));
     }
     let driver = Box::new(move |publish: Box<dyn Fn(Event) + Send>| {
-        for (host, commands) in remote {
-            let (connector, events) = (connector.clone(), events.clone());
-            thread::spawn(move || {
-                reconnect(host.runtime, || connector.connect(&host), commands, events)
-            });
+        for (runtime, connect, commands) in remote {
+            let events = events.clone();
+            thread::spawn(move || reconnect(runtime, || connect(), commands, events));
         }
         let local_thread = thread::spawn(move || {
             if let Err(e) = drive(&local, &rx, &events, initial) {
@@ -140,7 +182,7 @@ pub fn route(
                     // hosts until the window releases its command senders.
                     while rx.recv().is_ok() {}
                 } else {
-                    reconnect(runtime, reconnect_local, rx, events);
+                    reconnect(runtime, || reconnect_local(), rx, events);
                 }
             }
         });
@@ -215,6 +257,7 @@ fn drive(
                             Action::Run(id, _, Command::SaveDraft(_)) => Event::SaveError(id, e),
                             Action::Run(id, ..) => Event::CommandError(id, e),
                             Action::Earlier(id, _) => Event::HistoryError(id, e),
+                            Action::ResolveProject(..) => Event::Warning(e),
                             _ => Event::OpenError(runtime, e),
                         };
                         let _ = events.send(error);
@@ -246,6 +289,7 @@ fn drive(
                     }
                 }
                 Notice::Changed {
+                    tool,
                     session,
                     change,
                     draft,
@@ -261,6 +305,7 @@ fn drive(
                         }
                         revision = Some(session.revision);
                     }
+                    let change = tool.map(Change::Tool).or(change);
                     let _ = events.send(Event::Changed(runtime, *session, change, draft));
                 }
                 Notice::Views(bundles) => {
@@ -294,6 +339,16 @@ fn handle(client: &Client, action: &Action, events: &Events) -> Result<Option<Ev
             }
         }
         Action::Select(id) => Event::Open(*id, client.open(id.session)?),
+        // A different client can create a session in a previously unseen
+        // project. Resolve its identity read-only, without opening a session.
+        Action::ResolveProject(_, path) => {
+            return Ok(client
+                .catalog()?
+                .workspaces
+                .into_iter()
+                .find(|w| w.path == *path)
+                .map(Event::Registered));
+        }
         Action::Browse(_, token, path) => {
             let result = client.browse(path.clone());
             if let Err(e) = &result

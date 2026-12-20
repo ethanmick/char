@@ -3,7 +3,7 @@
 use super::*;
 use crate::shared::*;
 use char_api::client::SessionRef;
-use char_sidebar::{Batch, Command, Component, Kind as Widget, Message, Op, Style, Tone};
+use char_ui_runtime::{Batch, Command, Component, Kind as Widget, Message, Op, Style, Tone};
 use rune::{Color, Cursor, El, ScrollSpec, TextStyle, Tracked, col, el, icon, row, text_input};
 use rune_embed::{Limits, NodeId, NodeKind, NodeProps, TreeOp, TreeStore};
 use rune_kit_core::glyphs as g;
@@ -13,10 +13,16 @@ use std::{
 };
 
 #[derive(Default)]
-pub(super) struct Sidebar {
+pub(super) struct View {
+    pub(super) follows_selection: bool,
+    pub(super) has_histories: Cell<bool>,
+    pub(super) name: &'static str,
+    pub(super) previous: std::cell::RefCell<serde_json::Value>,
     sender: Option<Sender<Message>>,
     projection: char_chat::sidebar::Projection,
+    catalog: Option<Sender<Message>>,
     tree: TreeStore,
+    fields: HashMap<NodeId, TextEdit>,
     // Rune tracks presentation changes through cached ancestors. TreeStore retains
     // text separately so a rename is still a single SetText.
     nodes: HashMap<NodeId, Tracked<Component>>,
@@ -28,39 +34,94 @@ pub(super) struct Sidebar {
     // Private titles are absent from the worker tree. Track them separately
     // so even an unchanged JSX subtree observes a new saved draft preview.
     draft_titles: HashMap<SessionRef, Tracked<String>>,
-    generation: u64,
+    pub(super) generation: u64,
 }
 
-impl Sidebar {
-    pub fn start(&mut self, path: Option<std::path::PathBuf>, handle: rune::AppHandle<Window>) {
-        self.sender = Some(char_sidebar::start(path, move |update| {
+pub(super) type Sidebar = View;
+impl View {
+    pub(super) fn start(
+        name: &'static str,
+        default: &'static str,
+        path: Option<std::path::PathBuf>,
+        handle: rune::AppHandle<Window>,
+    ) -> Self {
+        let sender = char_ui_runtime::start(name, default, path, move |update| {
             handle.update(move |w, _| match update {
-                Ok(batch) => {
+                Ok(mut batch) => {
                     let mount = batch.mount;
+                    let keys = std::mem::take(&mut batch.shortcuts);
                     let ack = batch.accepted.clone();
-                    let ok = w.sidebar.apply(batch);
-                    if ok
-                        && mount
-                        && w.chat
-                            .global
-                            .as_ref()
-                            .is_some_and(|e| e.site == "desktop.sidebar")
-                    {
-                        w.chat.global = None;
-                        w.details = false;
+                    let view = if name == "Sidebar" {
+                        &mut w.sidebar
+                    } else {
+                        w.regions.get_mut(name).unwrap()
+                    };
+                    let was_following = view.follows_selection;
+                    let ok = view.apply(batch);
+                    let follows = view.follows_selection;
+                    if ok && follows != was_following {
+                        w.projected_items.set(None);
+                        w.projected.set(None);
+                    }
+                    if ok {
+                        if mount && name == "Chat" {
+                            w.menu_shortcuts = keys;
+                        }
+                        if mount
+                            && w.chat.global.as_ref().is_some_and(|e| {
+                                e.site == "desktop.view"
+                                    && e.condition.starts_with(&format!("{name}.tsx:"))
+                            })
+                        {
+                            w.chat.global = None;
+                            w.details = false;
+                        }
+                        if name != "Sidebar" {
+                            w.refresh_panes();
+                        }
                     }
                     let _ = ack.send(ok);
                 }
                 Err(condition) => {
                     w.details = false;
-                    w.chat.global = Some(Failure::new(
-                        "desktop.sidebar",
-                        "Couldn’t load the sidebar change. Fix Sidebar.tsx or restore the default.",
-                        condition,
-                    ));
+                    let mut error = Failure::new(
+                        "desktop.view",
+                        "Couldn’t load this change. Fix the view or restore its default.",
+                        format!("{name}.tsx: {condition}"),
+                    );
+                    error.message = format!(
+                        "Couldn’t update the {}. Check your changes or restore the default.",
+                        name.to_lowercase()
+                    );
+                    w.chat.global = Some(error);
                 }
             });
-        }));
+        });
+        Self {
+            name,
+            sender: Some(sender),
+            ..Default::default()
+        }
+    }
+    pub(super) fn update(&self, delta: serde_json::Value) {
+        if let Some(tx) = &self.sender {
+            let _ = tx.send(Message::Update(delta));
+        }
+    }
+    // Read the actual workspace order so moving Sidebar in Chat.tsx also
+    // moves the divider, drawer and toggle, without scripting window chrome.
+    pub(super) fn sidebar_on_right(&self) -> Option<bool> {
+        let (id, _) = self
+            .widgets()
+            .find(|(_, kind)| matches!(kind,Widget::Mount{name,..} if name=="Sidebar"))?;
+        let parent = self.tree.parent_of(id)?;
+        Some(self.tree.children_of(parent)?.first() != Some(&id))
+    }
+    pub(super) fn widgets(&self) -> impl Iterator<Item = (NodeId, &Widget)> {
+        self.nodes.iter().map(|(id, n)| (*id, &n.kind))
+    }
+    pub(super) fn connect_catalog(&mut self, target: &View) {
+        self.catalog = target.sender.clone();
     }
     pub fn sync(
         &mut self,
@@ -93,6 +154,17 @@ impl Sidebar {
                 .projection
                 .update(chat, query, choosing, archived, catalog, changed)
         {
+            if let Some(other) = &self.catalog {
+                let mut changes = serde_json::Map::new();
+                for key in ["upsert", "order", "selected", "hosts"] {
+                    if let Some(v) = data.get(key) {
+                        changes.insert(key.into(), v.clone());
+                    }
+                }
+                if !changes.is_empty() {
+                    let _ = other.send(Message::Update(serde_json::Value::Object(changes)));
+                }
+            }
             let _ = tx.send(Message::Update(data));
         }
     }
@@ -104,7 +176,14 @@ impl Sidebar {
         let mut updates = Vec::new();
         let mut structural = batch.mount;
         for op in batch.ops {
+            if let Op::Create { node, .. } | Op::Props { node, .. } = &op
+                && matches!(node.kind, Widget::Mount { .. })
+                && self.name != "Chat"
+            {
+                return false;
+            }
             match op {
+                Op::Store { .. } => return false,
                 Op::Insert { parent: 0, id, .. } => {
                     structural = true;
                     ops.push(TreeOp::SetRoot {
@@ -179,15 +258,21 @@ impl Sidebar {
                 ..Default::default()
             });
             if tree.apply_ops(&ops).is_err()
-                || !updates
-                    .iter()
-                    .any(|(id, n)| Some(*id) == tree.root() && matches!(n.kind, Widget::Sidebar))
+                || !updates.iter().any(|(id, n)| {
+                    Some(*id) == tree.root()
+                        && if self.name.is_empty() || self.name == "Sidebar" {
+                            matches!(n.kind, Widget::Sidebar)
+                        } else {
+                            matches!(n.kind, Widget::Region)
+                        }
+                })
             {
                 return false;
             }
             self.tree = tree;
             self.generation = batch.generation;
             self.nodes.clear();
+            self.fields.clear();
             self.ranges.clear();
         } else if self.tree.apply_ops(&ops).is_err() {
             return false;
@@ -201,12 +286,24 @@ impl Sidebar {
         }
         if structural {
             self.live.clear();
+            self.fields.retain(|id, _| self.tree.contains(*id));
             self.search = false;
             self.nodes.retain(|id, _| self.tree.contains(*id));
             self.ranges.retain(|id, _| self.tree.contains(*id));
             for (&id, node) in &self.nodes {
+                if let Widget::TextInput { initial, .. } = &node.kind {
+                    self.fields
+                        .entry(id)
+                        .or_insert_with(|| TextEdit::new(initial.clone().unwrap_or_default()));
+                }
                 match node.kind {
-                    Widget::SearchInput | Widget::Browser => {
+                    Widget::TextInput { .. }
+                    | Widget::SearchInput
+                    | Widget::Browser
+                    | Widget::Mount { .. }
+                    | Widget::Editor { .. }
+                    | Widget::Conversation { .. }
+                    | Widget::Protection => {
                         self.search |= matches!(node.kind, Widget::SearchInput);
                         let mut next = Some(id);
                         while let Some(key) = next {
@@ -222,6 +319,12 @@ impl Sidebar {
                     _ => {}
                 }
             }
+        }
+        if self.name != "Sidebar" {
+            self.follows_selection = self
+                .nodes
+                .values()
+                .any(|n| matches!(n.kind, Widget::Conversation { session: None, .. }));
         }
         if self.search {
             self.finding = false;
@@ -241,23 +344,60 @@ fn glyph(name: &str) -> Option<&'static rune::Icon> {
         "ember" => &EMBER,
         "terminal" => &TERMINAL,
         "branch" => &BRANCH,
+        "send" => &SEND,
+        "down" => &g::CHEVRON_DOWN,
+        "right" => &g::CHEVRON_RIGHT,
+        "copy" => &g::COPY,
+        "check" => &g::CHECK,
+        "sidebar" => &SIDE,
         _ => return None,
     })
 }
 
 fn validate(node: &Component) -> Option<NodeKind> {
     let s = &node.style;
-    if [s.width, s.grow, s.gap, s.px, s.pt, s.radius]
-        .into_iter()
-        .flatten()
-        .any(|v| !(0.0..=4096.).contains(&v))
+    if [
+        s.width,
+        s.grow,
+        s.gap,
+        s.px,
+        s.pt,
+        s.radius,
+        s.py,
+        s.pb,
+        s.max_width,
+    ]
+    .into_iter()
+    .flatten()
+    .any(|v| !(0.0..=4096.).contains(&v))
         || s.height.is_some_and(|v| !(0.0..=16_000_000.).contains(&v))
     {
         return None;
     }
     let size_ok = |size: &Option<f32>| size.is_none_or(|n| (1.0..=128.).contains(&n));
     Some(match &node.kind {
-        Widget::Sidebar => NodeKind::Col,
+        Widget::Sidebar | Widget::Region => NodeKind::Col,
+        Widget::Mount { name, .. }
+            if name != "Chat" && char_ui_runtime::REGIONS.iter().any(|(n, _)| n == name) =>
+        {
+            NodeKind::Box
+        }
+        Widget::Editor { .. }
+        | Widget::Conversation { .. }
+        | Widget::Protection
+        | Widget::Spinner
+        | Widget::Markdown { .. } => NodeKind::Box,
+        Widget::Menu {
+            label,
+            options,
+            command,
+            ..
+        } if !label.is_empty()
+            && !options.is_empty()
+            && matches!(command, None | Some(Command::Configure)) =>
+        {
+            NodeKind::Row
+        }
         Widget::Box { direction: None } => NodeKind::Col,
         Widget::Box { direction: Some(d) } if d == "row" => NodeKind::Row,
         Widget::Box { direction: Some(d) } if d == "column" => NodeKind::Col,
@@ -273,6 +413,7 @@ fn validate(node: &Component) -> Option<NodeKind> {
         }
         Widget::Icon { icon, size, .. } if glyph(icon).is_some() && size_ok(size) => NodeKind::Box,
         Widget::SearchInput | Widget::Browser => NodeKind::Box,
+        Widget::TextInput { label, .. } if !label.trim().is_empty() => NodeKind::Box,
         Widget::Pressable {
             command,
             target,
@@ -317,6 +458,47 @@ fn color(t: &Theme, tone: Tone) -> Color {
 }
 
 fn styled(mut e: El, t: &Theme, s: &Style) -> El {
+    if s.full {
+        e = e.w_full();
+    }
+    if s.fill_height {
+        e = e.h_full();
+    }
+    if s.wrap {
+        e = e.flex_wrap();
+    }
+    if s.drag {
+        e = e.window_drag();
+    }
+    if s.align {
+        e = e.center();
+    }
+    if s.justify {
+        e = e.justify_center();
+    }
+    if s.multiline {
+        e = e.wrap_anywhere();
+    }
+    if s.selectable {
+        e = e.selectable(true);
+    }
+    if let Some(v) = s.max_width {
+        e = e.max_w(v);
+    }
+    if let Some(v) = s.py {
+        e = e.py(v);
+    }
+    if let Some(v) = s.pb {
+        e = e.pb(v);
+    }
+    if let Some(v) = &s.help {
+        e = e.help(v.clone());
+    }
+    if s.shadow {
+        e = e
+            .border(1., Color::srgb(if t.dark { 0x4b4a46 } else { 0xd9d7d1 }))
+            .shadow(4., 16., Color::srgb(0x171510).alpha(0.065));
+    }
     if let Some(v) = s.height {
         e = e.h(v)
     }
@@ -378,7 +560,7 @@ pub(super) fn render(w: &Window, t: &Theme, width: f32) -> El {
             rail = rail.child(row().h(34.).child(search(w, t)));
         }
         for &id in side.tree.children_of(root).unwrap_or_default() {
-            rail = rail.child(cached(w, t, id, false));
+            rail = rail.child(cached(w, t, side, id, false, width));
         }
     } else {
         rail = rail.child(
@@ -393,7 +575,7 @@ pub(super) fn render(w: &Window, t: &Theme, width: f32) -> El {
     rail
 }
 
-fn session_ref(target: &str) -> Option<SessionRef> {
+pub(super) fn session_ref(target: &str) -> Option<SessionRef> {
     let (runtime, session) = target.rsplit_once('-')?;
     Some(SessionRef {
         runtime: runtime.parse().ok()?,
@@ -432,8 +614,69 @@ fn bound_title(side: &Sidebar, id: NodeId, target: &str, active: bool) -> Option
         .find_map(|&child| bound_title(side, child, target, active))
 }
 
-fn dispatch(w: &mut Window, tx: &mut Tx, command: Command, target: &str) {
+pub(super) fn dispatch(w: &mut Window, tx: &mut Tx, command: Command, target: &str) {
+    let thread = w.chat.current();
+    let online = w.chat.online();
+    let busy = thread.is_some_and(|c| c.busy());
+    let archived = thread.is_some_and(|c| c.session.setup.archived);
+    w.view_revision.set(w.view_revision.get() + 1);
     match command {
+        Command::Send if !target.is_empty() => w.submit_bound(&format!("input-{target}"), tx),
+        Command::Stop if !target.is_empty() => {
+            if let Some(p) = w.pane_mut(&format!("input-{target}"))
+                && p.chat.online()
+                && p.chat.current().is_some_and(|c| c.busy())
+            {
+                p.chat.stop();
+            }
+        }
+        Command::Send if w.chat.can_send() => w.send(tx),
+        Command::Stop if busy && online => w.chat.stop(),
+        Command::Archive if online && !busy && !archived && !w.chat.items.is_empty() => {
+            w.chat.archive()
+        }
+        Command::Restore if online && archived => w.chat.restore(),
+        Command::Folder => w.folder(tx),
+        Command::Toggle => w.toggle(tx),
+        Command::Find => {
+            w.find_on_open = w.chat.loading();
+            w.sidebar.finding |= w.choosing;
+            w.choosing = false;
+            w.hidden = false;
+            w.drawer = w.narrow.get();
+            w.sync_sidebar();
+            tx.focus("search", false);
+        }
+        Command::CopyPath => {
+            if let Some(c) = thread
+                && c.session.setup.origin.is_some()
+                && let Some(path) = &c.session.workspace
+            {
+                tx.copy(path.display().to_string());
+                w.copied_path = true;
+            }
+        }
+        Command::Configure if online && !busy && !archived => {
+            if let Some(p) = &w.chat.worktree
+                && (p.local == target
+                    || p.current == target
+                    || p.branches.iter().any(|(id, _)| id == target))
+            {
+                w.chat.configure(target.into());
+            }
+        }
+        Command::Prompt
+            if online
+                && !archived
+                && w.chat.current().is_some_and(|c| c.available)
+                && !w.chat.conflict() =>
+        {
+            let input = format!("{}{}", w.input.text.as_str(), target);
+            w.input = TextEdit::new(input.clone());
+            w.chat.edit(input);
+            w.sync_sidebar();
+            tx.focus("input", false);
+        }
         Command::New => w.new_chat(tx),
         Command::Clear => {
             w.search = TextEdit::new("");
@@ -452,6 +695,7 @@ fn dispatch(w: &mut Window, tx: &mut Tx, command: Command, target: &str) {
                 && w.chat.threads.iter().any(|c| c.id == id)
             {
                 w.drawer = false;
+                w.find_on_open = false;
                 w.chat.select(id);
                 tx.focus("input", false);
             }
@@ -512,14 +756,26 @@ fn visible_range(offset: f32, height: f32, pitch: f32) -> (usize, usize) {
     ((first / 12).saturating_sub(1) * 12, (visible + 36).max(60))
 }
 
-fn cached(w: &Window, t: &Theme, id: NodeId, selected: bool) -> El {
-    let side = &w.sidebar;
+pub(super) fn mount(w: &Window, t: &Theme, name: &str, width: f32, mut parent: El) -> El {
+    let Some(side) = w.regions.get(name) else {
+        return parent;
+    };
+    if let Some(root) = side.tree.root() {
+        for &id in side.tree.children_of(root).unwrap_or_default() {
+            parent = parent.child(cached(w, t, side, id, false, width));
+        }
+    }
+    parent
+}
+fn cached(w: &Window, t: &Theme, side: &View, id: NodeId, selected: bool, width: f32) -> El {
     let tree = &side.tree;
-    let key = format!("sidebar-{}", id.0);
+    let key = format!("{}-{}", side.name, id.0);
     let Some(node) = side.nodes.get(&id) else {
         return el();
     };
-    let key = if let Widget::Pressable {
+    let key = if let Some(control) = &node.style.control {
+        control.clone()
+    } else if let Widget::Pressable {
         command, target, ..
     } = &node.kind
     {
@@ -528,7 +784,7 @@ fn cached(w: &Window, t: &Theme, id: NodeId, selected: bool) -> El {
             Some(Command::New) => "new".into(),
             Some(Command::Clear) => "clear".into(),
             Some(Command::ArchiveFilter) => "archive-filter".into(),
-            Some(Command::Select) => format!("session-{target}"),
+            Some(Command::Select) => format!("session-{target}-{}", id.0),
             Some(Command::Workspace) => format!("workspace-{target}"),
             Some(Command::Details) => "local-stopped".into(),
             Some(Command::Retry) => format!("retry-{target}"),
@@ -551,13 +807,17 @@ fn cached(w: &Window, t: &Theme, id: NodeId, selected: bool) -> El {
                 ..
             } => {
                 let strong = active && target.is_some();
-                label(
+                let text = label(
                     title(side, id, target.as_deref(), active),
                     size.unwrap_or(13.),
                     weight.unwrap_or(if strong { 540. } else { 420. }),
                     color(t, tint.unwrap_or(Tone::Muted)),
-                )
-                .truncate()
+                );
+                if node.style.multiline {
+                    text
+                } else {
+                    text.truncate()
+                }
             }
             Widget::Icon {
                 icon: name,
@@ -575,6 +835,149 @@ fn cached(w: &Window, t: &Theme, id: NodeId, selected: bool) -> El {
                 }
             }
             Widget::SearchInput => search(w, t),
+            Widget::TextInput {
+                label, placeholder, ..
+            } => {
+                let region = side.name;
+                let generation = side.generation;
+                text_input(&side.fields[&id], TextStyle::new(14., 400.))
+                    .key(key.clone())
+                    .label(label.clone())
+                    .color(t.ink)
+                    .placeholder(placeholder.clone().unwrap_or_default(), t.muted)
+                    .on_edit_opt(move |w: &mut Window| {
+                        let view = if region == "Sidebar" {
+                            &mut w.sidebar
+                        } else {
+                            w.regions.get_mut(region)?
+                        };
+                        if view.generation == generation {
+                            view.fields.get_mut(&id)
+                        } else {
+                            None
+                        }
+                    })
+                    .on_input_change(move |w: &mut Window, _| {
+                        let view = if region == "Sidebar" {
+                            &w.sidebar
+                        } else {
+                            &w.regions[region]
+                        };
+                        if let Some(sender) = &view.sender
+                            && let Some(input) = view.fields.get(&id)
+                        {
+                            let _ = sender.send(Message::Choose(
+                                generation,
+                                id.0,
+                                input.text.to_string(),
+                            ));
+                        }
+                    })
+            }
+            Widget::Editor {
+                session: Some(session),
+                label,
+                placeholder,
+            } => view::bound_editor(
+                w,
+                t,
+                session,
+                placeholder.as_deref().unwrap_or("Ask anything…"),
+                label.as_deref().unwrap_or("Message"),
+            ),
+            Widget::Editor { .. } if !view::editable(w) => return el(),
+            Widget::Editor {
+                placeholder, label, ..
+            } => view::editor(
+                w,
+                t,
+                placeholder.as_deref().unwrap_or("Ask anything…"),
+                label.as_deref().unwrap_or("Message"),
+            ),
+            Widget::Protection => {
+                w.visible.borrow_mut().insert("protection".into());
+                notice::<Window>(&w.chat, w.details, t)
+            }
+            Widget::Spinner => rune_kit_core::Spinner::new()
+                .size(15.)
+                .color(t.accent)
+                .build(&rune_kit_core::Kit::neutral(t.dark)),
+            Widget::Markdown { source } => rune_kit_core::Markdown::new(source)
+                .selectable(true)
+                .wrap_anywhere(true)
+                .build(&rune_kit_core::Kit::neutral(t.dark)),
+            Widget::Conversation {
+                presentation,
+                session,
+            } => {
+                let pane = if session.is_some() {
+                    w.pane(&format!("{}-{}", side.name, id.0))
+                } else {
+                    Some(w)
+                };
+                let Some(pane) = pane else { return el() };
+                if pane.chat.loading() {
+                    return label("Loading…", 13., 480., t.muted);
+                }
+                if !pane.pane_id.is_empty()
+                    && let Some(err) = pane.chat.error()
+                {
+                    return failure_notice(
+                        Some(err),
+                        w.details,
+                        t,
+                        |w: &mut Window, _| w.toggle_details(),
+                        None,
+                    );
+                }
+                return crate::conversation::render(
+                    pane,
+                    t,
+                    width,
+                    presentation,
+                    (side.generation, id.0, Tracked::version(node)),
+                );
+            }
+            Widget::Mount { name, .. } => return view::region(w, t, name, width),
+            Widget::Menu {
+                label,
+                value,
+                options,
+                command,
+            } => {
+                let menu = rune::PopupMenu::picker(options.clone(), value);
+                let action = *command;
+                let sender = side.sender.clone();
+                let generation = side.generation;
+                let region = side.name;
+                let anchor = key.clone();
+                let binding = w.binding();
+                t.button(key.clone(), label.clone())
+                    .on_press(move |_: &mut Window, tx: &mut Tx| {
+                        let sender = sender.clone();
+                        tx.popup_menu(
+                            menu.clone(),
+                            anchor.clone(),
+                            move |w: &mut Window, picked, tx| {
+                                tx.focus("input", false);
+                                if let Some(value) = picked
+                                    && binding == w.binding()
+                                    && w.valid(region, generation)
+                                {
+                                    if let Some(cmd) = action {
+                                        dispatch(w, tx, cmd, value)
+                                    } else if let Some(sender) = &sender {
+                                        let _ = sender.send(Message::Choose(
+                                            generation,
+                                            id.0,
+                                            value.into(),
+                                        ));
+                                    }
+                                }
+                            },
+                        )
+                    })
+            }
             Widget::Browser => folder_list::<Window>(&w.chat, t),
             Widget::ScrollView { row_height } => {
                 let mut list = col()
@@ -605,6 +1008,13 @@ fn cached(w: &Window, t: &Theme, id: NodeId, selected: bool) -> El {
                 disabled,
             } => {
                 active = *is_active;
+                if *command == Some(Command::Stop) && !disabled {
+                    w.visible.borrow_mut().insert(
+                        target
+                            .as_ref()
+                            .map_or_else(|| "stop".into(), |s| format!("stop-{s}")),
+                    );
+                }
                 let target = target.clone().unwrap_or_default();
                 let name = label
                     .clone()
@@ -613,33 +1023,72 @@ fn cached(w: &Window, t: &Theme, id: NodeId, selected: bool) -> El {
                 let mut button = t
                     .button(key.clone(), name.clone())
                     .help_when_truncated(name);
+                if matches!(command, Some(Command::Folder | Command::CopyPath)) {
+                    let help = if *command == Some(Command::Folder) {
+                        format!("{} · New chat in folder  ⌘O", w.chat.folder.display())
+                    } else {
+                        w.chat
+                            .current()
+                            .and_then(|c| c.session.workspace.as_ref())
+                            .map_or_else(
+                                || "Copy path".into(),
+                                |p| format!("{} · Copy path", p.display()),
+                            )
+                    };
+                    button = button.help(help);
+                }
                 if *disabled {
                     button = button
                         .opacity(0.58)
                         .focusable(false)
                         .cursor(Cursor::Default)
                 } else if let Some(action) = *command {
+                    let generation = side.generation;
+                    let region = side.name;
+                    let pane =
+                        if !target.is_empty() && matches!(action, Command::Send | Command::Stop) {
+                            format!("input-{target}")
+                        } else {
+                            String::new()
+                        };
+                    let binding = w.pane(&pane).and_then(Window::binding);
                     button = button.on_press(move |w: &mut Window, tx: &mut Tx| {
-                        dispatch(w, tx, action, &target)
+                        if w.valid(region, generation)
+                            && (region == "Sidebar"
+                                || binding == w.pane(&pane).and_then(Window::binding))
+                        {
+                            dispatch(w, tx, action, &target)
+                        }
                     });
                 } else {
                     let generation = side.generation;
-                    button = button.on_press(move |w: &mut Window| {
-                        if let Some(sender) = &w.sidebar.sender {
+                    let sender = side.sender.clone();
+                    button = button.on_press(move |_: &mut Window| {
+                        if let Some(sender) = &sender {
                             let _ = sender.send(Message::Click(generation, id.0));
                         }
                     });
                 }
                 button
             }
-            Widget::Sidebar => return el(),
+            Widget::Region | Widget::Sidebar => return el(),
         };
         for &child in tree.children_of(id).unwrap_or_default() {
-            result = result.child(cached(w, t, child, active));
+            if let Some(Widget::Mount { name, .. }) = side.nodes.get(&child).map(|n| &n.kind)
+                && side.name == "Chat"
+                && name != "Sidebar"
+            {
+                result = view::attach(w, t, name, width, result);
+            } else {
+                result = result.child(cached(w, t, side, child, active, width));
+            }
+        }
+        if node.style.control.is_some() {
+            result = result.key(key.clone());
         }
         styled(result, t, &node.style)
     };
-    if side.live.contains(&id) {
+    if side.name != "Sidebar" || side.live.contains(&id) {
         build()
     } else {
         rune::region_with(

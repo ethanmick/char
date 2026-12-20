@@ -25,6 +25,8 @@ Run `make help` in the repository root to list commands.
 | `make dev` | Launch desktop on a fresh copy of your current database |
 | `make dev-cli`, `make dev-ember` | Launch the CLI or Ember on a fresh copy |
 | `make dev-db` | Print a fresh database path before migrations |
+| `make ui-inspect` | List available UI overrides, slots, commands and plugins |
+| `make ui-init VIEW=Header` | Export one desktop view for live editing |
 | `make cli` | Build and launch the terminal app |
 | `make ios` | Build, install and launch on a booted iPhone simulator |
 | `make ios-demo` | Try live JSX and Git worktrees with a temporary scripted runtime in a booted iPhone simulator |
@@ -83,6 +85,50 @@ choose **Retry** on the startup screen. The runtime must support one-session wor
   menu-bar flame to open Chat. Closing Chat leaves the shell and work running.
 - Right-click the flame and select **Quit Char** to exit. Accepted work continues on the default runtime. Panel drafts and requests still waiting to start live in memory.
 
+### Upgrading conversation history
+
+The runtime upgrades its profile to [schema 5](crates/storage-sqlite/migrations/005.sql)
+on startup. Existing messages remain readable. Older runtime binaries cannot
+open an upgraded database. Use `make dev` to try the new workspace against an
+isolated copy before upgrading your everyday profile. Full tool metadata is
+available for new activity captured by a compatible runtime and harness.
+
+### Customize the desktop workspace
+
+Start with `make ui-inspect`. It prints the installed SDK version, available
+views and commands, local plugin manifests, profile settings and selected
+shell without connecting to a runtime. The [composition guide](docs/ui-composition.md)
+shows how to configure a feature, add a contribution to a slot or replace a
+part while inheriting updates to its neighbors.
+
+To take ownership of a whole region, choose `Chat`, `Sidebar`, `Header`,
+`Welcome`, `Conversation`, `Notices` or `Composer`. Use the same `CHAR_HOME`
+as the app. These commands work from a checkout or with a packaged desktop
+executable, such as `target/Char.app/Contents/MacOS/Char`.
+
+| Checkout | Desktop executable arguments | Effect |
+| --- | --- | --- |
+| `make ui-inspect` | `ui inspect` | Print a JSON inventory. |
+| `make ui-show VIEW=Header` | `ui show Header` | Read the shipped TSX without installing an override. |
+| `make ui-init VIEW=Header` | `ui init Header` | Create `ui/Header.tsx` and missing editor declarations. Save edits to reload. |
+| `make ui-restore VIEW=Header` | `ui restore Header` | Archive only the header override as a timestamped backup. |
+| `make ui-types` | `ui types` | Print current declarations for comparing with an older local copy. |
+
+For a read-only comparison, try [Compare.tsx](packages/ui/Compare.tsx) as
+`ui/Chat.tsx` in a disposable profile with two chats. The menus choose
+sessions independently. On a wide screen the same conversation appears
+twice, once with Markdown and once with plain text. Restore `Chat` to return
+to the standard workspace. The [comparison tests](apps/desktop/tests/comparison.rs)
+also show how to bind an independent message editor to another session.
+
+Set the `shell` field in `$CHAR_HOME/ui/profile.json` (default
+`~/.char/ui/profile.json`) to `"local.ember#shell"` to open Ember by default.
+Remove the field or use `"local.desktop#shell"` for the standard desktop.
+Restart Char to change native shells. `CHAR_SHELL=desktop` or
+`CHAR_SHELL=ember` selects a shell for one launch. `CHAR_SAFE=1` opens the
+bundled desktop with profile customizations bypassed. Keep local code and
+configuration private. Only use plugins you trust.
+
 ### Customize the desktop sidebar
 
 Run `make sidebar` and open the printed path, usually `~/.char/ui/Sidebar.tsx`.
@@ -132,15 +178,14 @@ and [composition guide](docs/ui-composition.md) for the primitives, commands and
 Run `make bench-sidebar` to compare the bundled sidebar with three experimental
 layouts over the release worker's pipes. Use `make bench-sidebar SIZES="100 1000 5000"`
 to check scaling. See [UI composition and performance](docs/ui-composition.md)
-for measurements, limits and the remaining desktop work.
+for measurements, limits and desktop extension points.
 
 Both starters refuse to overwrite edits. Use the same `CHAR_HOME` as the app.
 With a packaged Mac app, run `target/Char.app/Contents/MacOS/Char sidebar init`,
 `sidebar grouped` or `sidebar restore` directly. Use `sidebar notices` for the SDK licenses.
 
-Use trusted local code. Char watches one file, `$CHAR_HOME/ui/Sidebar.tsx` (default
-`~/.char/ui/Sidebar.tsx`). It checks a replacement in a separate worker every
-250 ms when the source changes. A rejected edit leaves the running sidebar
+Char watches the profile sidebar entry and its local imports. It validates
+a replacement in a separate worker when the source changes. A rejected edit leaves the running sidebar
 and callbacks available. Fix the file and save again. A successful replacement
 resets React hook state. Selection, search, the composer, approvals and running
 agents stay in the native client. A broken override at startup or a failed
@@ -149,17 +194,19 @@ to ignore the override without touching the file.
 
 A full replacement returns one `Sidebar` with any combination of components.
 Mount at most one `SearchInput` (included in `SearchField`). Use stable item IDs,
-one occurrence per session in the sidebar and synchronous callbacks. The worker
-supports imports from `react` and `@char/ui`. It has no DOM, Node APIs or arbitrary
-imports. Session summaries include titles, harness IDs and workspace names.
+distinct placement keys and synchronous callbacks. The worker supports relative
+JS and TS imports, `react` and `@char/ui`. It has no DOM, Node APIs or arbitrary
+package imports. Session summaries include titles, harness IDs, workspace
+names and a project ID that stays stable across worktrees on the same host.
 The picker also receives workspace IDs and names. Keep the file private.
 Process separation is not a hostile-code sandbox.
 
 The [reconciler](packages/ui/react.js) emits ordered changes to the retained
-[Rune tree](crates/ui-rune/src/sidebar.rs). The app sends summaries on mount
+[Rune tree](crates/ui-rune/src/renderer.rs). The app sends summaries on mount
 and changes thereafter. Native text edits and transcript deltas stay in Rune.
-Use `CHAR_SIDEBAR_TRACE=1 make desktop` to log changed field names and operation
-counts without session contents. `make test-ui` also exercises live replacement
+Use `CHAR_UI_TRACE=1 make desktop` to log changed field names and operation
+counts for every region without session contents. Use `CHAR_SIDEBAR_TRACE=1`
+for just the sidebar. `make test-ui` also exercises live replacement
 and a rejected edit in a temporary profile with the offline harness.
 
 ### Terminal

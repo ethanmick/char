@@ -2,11 +2,23 @@
 use serde_json::{Value, json};
 use std::{fs, process::Command};
 
+// These scenarios send real-time input through the same GPU. Keep the scripted
+// window in the foreground of the test runner while its independent workers
+// start. The long profile-lock test waits outside this critical section.
+static RENDER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn render(events: Value) -> Vec<Value> {
     render_sidebar(events, None)
 }
 
-fn render_sidebar(events: Value, source: Option<&str>) -> Vec<Value> {
+fn render_sidebar(mut events: Value, source: Option<&str>) -> Vec<Value> {
+    let _frame = RENDER.lock().unwrap_or_else(|e| e.into_inner());
+    // The provisional native editor may be available before all TSX placements
+    // are mounted. Start scripted interaction when the toolbar is available.
+    events
+        .as_array_mut()
+        .unwrap()
+        .insert(0, json!({"t":0.01,"type":"move","key":"send","wait_s":4}));
     let profile = tempfile::tempdir().unwrap();
     let home = profile.path();
     if let Some(source) = source {
@@ -27,7 +39,7 @@ fn render_sidebar(events: Value, source: Option<&str>) -> Vec<Value> {
         .arg(script)
         .arg("--tree")
         .arg(&tree)
-        .args(["--size", "1100x760", "--realtime", "--at", "1"])
+        .args(["--size", "1100x760", "--realtime", "--at", "1.5"])
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -81,9 +93,9 @@ fn dismissing_and_reopening_the_compact_picker_distinguishes_sibling_checkouts()
     let tree = picker(
         "580x440",
         json!([
-            {"t":0.15,"type":"tap","key":"new-compact"},
+            {"t":0.15,"type":"tap","key":"new-compact","wait_s":4},
             {"t":0.42,"type":"tap","x":450,"y":230},
-            {"t":0.7,"type":"tap","key":"new-compact"}
+            {"t":0.7,"type":"tap","key":"new-compact","wait_s":4}
         ]),
     );
     for expected in ["Choose a workspace", "personal/char", "work/char"] {
@@ -125,6 +137,7 @@ fn find_from_picker_focuses_search_instead_of_typing_into_the_draft() {
     }
 }
 fn picker(size: &str, events: Value) -> Value {
+    let _frame = RENDER.lock().unwrap_or_else(|e| e.into_inner());
     let home = tempfile::tempdir().unwrap();
     let work = home.path().join("work/char");
     let personal = home.path().join("personal/char");
@@ -156,6 +169,7 @@ fn picker(size: &str, events: Value) -> Value {
 
 #[test]
 fn live_sidebar_replacement_keeps_running_chat_draft_and_last_good_callbacks() {
+    let _frame = RENDER.lock().unwrap_or_else(|e| e.into_inner());
     use std::io::{BufRead, BufReader};
     use std::process::Stdio;
 
@@ -172,6 +186,7 @@ fn live_sidebar_replacement_keeps_running_chat_draft_and_last_good_callbacks() {
     fs::write(
         &script,
         json!([
+            {"t":0.01,"type":"move","key":"send","wait_s":4},
             {"t":0.1,"type":"type","text":"slow","every":0.02},
             {"t":0.4,"type":"key","name":"Enter"},
             {"t":0.6,"type":"type","text":"preserved draft","every":0.03},
@@ -202,7 +217,7 @@ fn live_sidebar_replacement_keeps_running_chat_draft_and_last_good_callbacks() {
     for line in BufReader::new(app.stderr.take().unwrap()).lines() {
         let line = line.unwrap();
         if !installed && line.contains("fields=upsert operations=") {
-            char_sidebar::manage(Some(&dir), Some("grouped")).unwrap();
+            char_ui_runtime::manage(Some(&dir), Some("grouped")).unwrap();
             installed = true;
         } else if line.contains("generation=2 mount=true") {
             fs::write(dir.join("Sidebar.tsx"), "export default function (").unwrap();
@@ -235,8 +250,8 @@ fn live_sidebar_replacement_keeps_running_chat_draft_and_last_good_callbacks() {
             .is_some_and(|s| s.starts_with("This is a slow reply."))
     }));
     assert!(elements.iter().any(|e| e["key"] == "details"));
-    assert!(char_sidebar::manage(Some(&dir), Some("init")).is_err());
-    char_sidebar::manage(Some(&dir), Some("restore")).unwrap();
+    assert!(char_ui_runtime::manage(Some(&dir), Some("init")).is_err());
+    char_ui_runtime::manage(Some(&dir), Some("restore")).unwrap();
     assert!(!dir.join("Sidebar.tsx").exists());
     assert!(
         fs::read_dir(dir)
@@ -251,6 +266,7 @@ fn search_matches_saved_draft_previews() {
     let ui = render(json!([
         {"t":0.10,"type":"type","text":"Find the polynomial","every":0.005},
         {"t":0.40,"type":"key","name":"n","cmd":true},
+        {"t":0.59,"type":"move","key":"search","wait_s":4},
         {"t":0.63,"type":"key","name":"f","cmd":true},
         {"t":0.73,"type":"type","text":"polynomial","every":0.005}
     ]));
@@ -286,8 +302,10 @@ fn partial_override_keeps_native_selection_and_the_inherited_controls() {
         json!([
             {"t":0.1,"type":"type","text":"Keep this","every":0.005},
             {"t":0.25,"type":"key","name":"Enter"},
+            {"t":0.38,"type":"move","key":"timeline","wait_s":3},
             {"t":0.45,"type":"tap","key":"new","wait_s":2},
-            {"t":0.65,"type":"tap","x":70,"y":185}
+            {"t":0.65,"type":"tap","x":70,"y":185},
+            {"t":0.84,"type":"move","key":"timeline","wait_s":3}
         ]),
         Some(
             r#"
@@ -353,6 +371,7 @@ fn native_scroll_replaces_the_mounted_range_in_a_large_list() {
 }
 
 fn ember(home: &std::path::Path, project: &std::path::Path, events: Value) -> Vec<Value> {
+    let _frame = RENDER.lock().unwrap_or_else(|e| e.into_inner());
     let script = home.join("events.json");
     let tree = home.join("ember.json");
     fs::write(
@@ -380,6 +399,18 @@ fn ember(home: &std::path::Path, project: &std::path::Path, events: Value) -> Ve
         "sending and expanding Details must preserve the panel width"
     );
     let elements = frame["elements"].as_array().unwrap();
+    if let Some(report) = elements.iter().find(|e| {
+        e["text"]
+            .as_str()
+            .is_some_and(|s| s.contains("ember.submit"))
+    }) {
+        let rect = &report["rect"];
+        assert!(
+            rect[1].as_f64().unwrap() + rect[3].as_f64().unwrap()
+                <= frame["viewport"][1].as_f64().unwrap() - 10.,
+            "the common worktree failure must fit in the expanded panel"
+        );
+    }
     let hide = elements.iter().find(|e| e["key"] == "hide").unwrap();
     let rect = &hide["rect"];
     assert!(rect[0].as_f64().unwrap() + rect[2].as_f64().unwrap() <= 390.);
@@ -574,4 +605,78 @@ fn ember_opens_a_separate_profile_only_after_an_explicit_choice() {
         Some(project.path().canonicalize().unwrap().as_path())
     );
     assert!(owner.sessions().unwrap().is_empty());
+}
+
+#[test]
+fn contributed_worktree_menus_apply_the_chosen_branch_and_return_focus() {
+    let _frame = RENDER.lock().unwrap_or_else(|e| e.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    for args in [
+        vec!["init", "-q", "-b", "feature"],
+        vec!["commit", "--allow-empty", "-qm", "first"],
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(repo.path())
+                .args([
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.org",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "core.hooksPath=/dev/null"
+                ])
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let root = home.path();
+    fs::write(
+        root.join("config.json"),
+        json!({"default_harness":char_scripted::ID,"embedded":true}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        root.join("script.json"),
+        json!([
+          {"t":0.15,"type":"tap","key":"mode","wait_s":3},
+          {"t":0.32,"type":"menu-pick","id":"HEAD"},
+          {"t":0.48,"type":"tap","key":"base","wait_s":3},
+          {"t":0.72,"type":"menu-pick","id":"refs/heads/feature"},
+          {"t":0.94,"type":"ime","commit":"A draft"}
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_char-desktop"))
+        .env_remove("CHAR_SAFE")
+        .env_remove("CHAR_SHELL")
+        .env("CHAR_HOME", root)
+        .env("CHAR_WORKSPACE", repo.path())
+        .arg("--script")
+        .arg(root.join("script.json"))
+        .arg("--tree")
+        .arg(root.join("tree.json"))
+        .args(["--size", "580x440", "--realtime", "--at", "1.65"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let tree: Value = serde_json::from_slice(&fs::read(root.join("tree.json")).unwrap()).unwrap();
+    let ui = tree["elements"].as_array().unwrap();
+    assert!(ui.iter().any(|e| {
+        e["key"] == "base"
+            && e["label"]
+                .as_str()
+                .is_some_and(|label| label.contains("Start from feature"))
+    }));
+    assert!(
+        ui.iter()
+            .any(|e| e["key"] == "input" && e["text"] == "A draft" && e["focused"] == true)
+    );
+    assert!(!root.join("worktrees").exists());
 }

@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
-    "test": "tsc && node build.mjs && node test.mjs"
+    "test": "tsc && node build.mjs && node test.mjs && node registry.test.mjs && node conversation.test.mjs"
   },
   "dependencies": {
     "react": "19.3.1",

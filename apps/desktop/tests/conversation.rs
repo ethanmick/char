@@ -1,0 +1,102 @@
+#![cfg(feature = "scripted")]
+//! Exercise the script worker, native variable rows, structured tool notices
+//! over a real local socket, and the runtime's compiled-in offline harness.
+use serde_json::{Value, json};
+use std::{fs, process::Command};
+
+fn render(profile: &str, input: &str, extra: Vec<Value>) -> Vec<Value> {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    fs::write(
+        home.join("config.json"),
+        json!({
+            "default_harness":char_scripted::ID, "tick_ms":3
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::create_dir(home.join("ui")).unwrap();
+    fs::write(home.join("ui/Conversation.tsx"), profile).unwrap();
+    let mut events = vec![
+        json!({"t":0.2,"type":"type","text":input,"every":0.01}),
+        json!({"t":0.4,"type":"key","name":"Enter"}),
+    ];
+    events.extend(extra);
+    let script = home.join("events.json");
+    let tree = home.join("tree.json");
+    fs::write(&script, serde_json::to_vec(&events).unwrap()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_char-desktop"))
+        .env_remove("CHAR_SAFE")
+        .env_remove("CHAR_SHELL")
+        .env("CHAR_HOME", home)
+        .env("CHAR_WORKSPACE", home)
+        .arg("--script")
+        .arg(script)
+        .arg("--tree")
+        .arg(&tree)
+        .args(["--realtime", "--at", "2.0", "--size", "1100x760"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let tree: Value = serde_json::from_slice(&fs::read(tree).unwrap()).unwrap();
+    let nodes = tree["elements"].as_array().unwrap();
+    assert!(!nodes.iter().any(|e| e["key"] == "details"));
+    nodes.clone()
+}
+
+#[test]
+fn collapse_tools_then_disclose_one_native_result() {
+    let tree = render(
+        r#"
+        import React from "react";
+        import { Conversation, ToolCommand, ToolOutput, PlainText, CopyMessage, Text } from "@char/ui";
+        const Response = ({item,highlights}) => <>
+          {item.durationMs != null && <Text>Timed response</Text>}
+          <PlainText highlights={highlights}/>
+          <CopyMessage />
+        </>;
+        const Terminal = () => <><ToolCommand/><ToolOutput/></>;
+        export default () => <Conversation groupBy={item=>item.kind==="tool"?"tools":null}
+           highlights={()=>["Complete"]} parts={{AssistantMessage:Response,ToolCall:Terminal}} />;
+    "#,
+        "tools",
+        vec![
+            json!({"t":0.8,"type":"tap","key":"group--3","wait_s":4}),
+            json!({"t":1.45,"type":"tap","key":"output--3","wait_s":4}),
+        ],
+    );
+    for text in [
+        "cat README.md",
+        "echo ready",
+        "2 tool calls",
+        "Simulated output",
+        "Timed response",
+        "**Complete** · No commands were executed.",
+    ] {
+        assert_eq!(
+            tree.iter().filter(|e| e["text"] == text).count(),
+            1,
+            "{text}"
+        );
+    }
+    assert!(
+        tree.iter()
+            .any(|e| e["role"] == "mark" && e["text"] == "Complete")
+    );
+}
+
+#[test]
+fn groups_consecutive_assistant_messages_under_one_heading() {
+    let tree = render(
+        r#"
+        import React from "react";
+        import { Conversation } from "@char/ui";
+        export default () => <Conversation groupBy={item=>item.kind==="assistant"?"Agent":null}/>;
+    "#,
+        "messages",
+        vec![json!({"t":0.95,"type":"tap","key":"group--2","wait_s":4})],
+    );
+    for text in ["Agent · 2", "First note", "Second note"] {
+        assert!(tree.iter().any(|e| e["text"] == text), "{text}");
+    }
+}

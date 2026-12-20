@@ -1,5 +1,7 @@
 //! Offline harness. One poll yields at most one chunk, independent of wall time.
-use char_api::{Capabilities, Failure, Input, Result, Session};
+use char_api::{
+    Capabilities, Failure, Input, Result, Session, ToolAction, ToolActivity, ToolPhase,
+};
 use char_core::{Archive, Harness, Output, Run};
 use std::collections::VecDeque;
 
@@ -39,9 +41,33 @@ impl Harness for Scripted {
         let mut run = Script {
             count: count + 1,
             chunks: VecDeque::new(),
+            tools: VecDeque::new(),
+            messages: VecDeque::new(),
             approval: None,
         };
-        if text == "permission" {
+        if text == "messages" {
+            run.messages
+                .extend(["First note".to_owned(), "Second note".to_owned()]);
+        } else if text == "tools" {
+            for (id, command, read) in
+                [("one", "cat README.md", true), ("two", "echo ready", false)]
+            {
+                for phase in [ToolPhase::Running, ToolPhase::Completed] {
+                    run.tools.push_back(ToolActivity {
+                        call_id: id.into(),
+                        phase,
+                        action: ToolAction::Command {
+                            command: command.into(),
+                            read,
+                        },
+                        exit_code: (phase == ToolPhase::Completed).then_some(0),
+                        duration_ms: (phase == ToolPhase::Completed).then_some(25),
+                        output: (phase == ToolPhase::Completed).then(|| "Simulated output".into()),
+                    });
+                }
+            }
+            run.queue("**Complete** · No commands were executed.");
+        } else if text == "permission" {
             run.approval = Some(false);
         } else if text == "slow" {
             run.queue("This is a slow reply. You can steer me while I am writing, switch to another session, or stop this reply. I will keep streaming in the background while you work.");
@@ -55,6 +81,8 @@ impl Harness for Scripted {
 struct Script {
     count: u64,
     chunks: VecDeque<String>,
+    tools: VecDeque<ToolActivity>,
+    messages: VecDeque<String>,
     // None means no request. Some records whether it was already shown.
     approval: Option<bool>,
 }
@@ -70,6 +98,12 @@ impl Script {
 
 impl Run for Script {
     fn poll(&mut self) -> Output {
+        if let Some(text) = self.messages.pop_front() {
+            return Output::Message(text);
+        }
+        if let Some(tool) = self.tools.pop_front() {
+            return Output::Activity(Box::new(tool));
+        }
         match self.approval {
             Some(false) => {
                 self.approval = Some(true);
